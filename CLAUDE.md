@@ -54,6 +54,7 @@ equation_solver/
 ├── units.py             # Einheitenhandling und Konvertierung (v3.0)
 ├── unit_constraints.py  # Einheiten-Propagation und Konsistenzprüfung (v3.0)
 ├── diagnostics.py       # Generische Fehleranalyse (Struktur, Numerik, Namens-Hinweise)
+├── pdf_export.py        # PDF-Export von Gleichungen und Lösung (Bausteine -> Seiten, matplotlib)
 ├── version.py           # Programmversion (Titel- und Statusleiste)
 ├── requirements.txt     # Benötigte Pakete (mit getesteten Versionsbereichen)
 ├── install.sh, start.sh, installieren_*/starten_*  # Installation/Start je OS
@@ -83,7 +84,7 @@ Thermodynamik und Wärmeübertragung jeweils MIT und OHNE Einheiten und vergleic
 unabhängig berechneten Referenzwerten (CoolProp direkt, analytisch; IG: gegen Literaturwerte
 für Heizwert, Zellspannung, JANAF).
 Zusätzlich haben die Rechenmodule einen Selbsttest: `python3 <modul>.py` (parser, solver, optimizer, units,
-unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium; `diagnostics.py` hat keinen,
+unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, pdf_export; `diagnostics.py` hat keinen,
 `physical_constants.py` druckt seine Tabelle, `main.py` startet das Programm).
 
 ### Entwicklung: Arbeitsweise und Prüfablauf
@@ -1115,7 +1116,7 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
 
 ## GUI-Features
 
-- File: New, Open, Save, Save As (.hes, .txt)
+- File: New, Open, Save, Save As (.hes, .txt), Export PDF (Gleichungen und/oder Lösung)
 - **Konstanten einfügen**: Schaltfläche "Constants ▾" über den Gleichungen bzw. Edit > Insert Constant -
   Menü mit Name, Wert, Einheit, Bedeutung; die Auswahl fügt `name#` an der Schreibmarke ein
   (`insert_constant`)
@@ -1143,7 +1144,40 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   nicht zeigten
 - Ergebniszeile: Wert und Einheit werden vor dem Namen eingepasst - bei schmaler Spalte weicht der Name,
   der Wert wird nie beschnitten (`5.670374e-08` erschien als "670374e-08")
-- Ergebniszeilen in der Reihenfolge der angezeigten Namen (`cp`, `lambda`, `sigma#`), nicht der internen
+- Ergebniszeilen **alphabetisch** nach dem angezeigten Namen (`cp`, `lambda`, `sigma#`, nicht dem internen),
+  wie man einen Namen in der Liste sucht (`main.name_sort_key`, Wunsch des Nutzers 2.12.2026): ohne
+  Unterschied zwischen Groß- und Kleinschreibung (nach Zeichencodes standen alle Großbuchstaben vor allen
+  kleinen: `Q_zu`, `T_1` vor `eta`, `h_1`), Ziffernfolgen nach ihrem Wert (`T_2` vor `T_10`), bei sonst
+  gleichem Namen klein vor groß (`m` vor `M`). Dieselbe Reihenfolge im Dialog Initial Values, in der
+  Auswahl der Plot-Dialoge (nach den Größen der Studie) und im PDF
+- **PDF-Export** (File > Export PDF: "Equations and Solution..." bzw. Strg+P, "Equations...", "Solution...";
+  `main.export_pdf`, `pdf_export.py`; Wunsch des Nutzers 2.12.2026): Gleichungen mit den Zeilennummern des
+  Editors (lange Zeilen umbrochen, Fortsetzung mit ↪ statt Nummer) und die Lösung, wie das Fenster sie
+  zeigt - Status und Meldung (ungekürzt, `_full_message`), Ergebnisse in den angezeigten Einheiten (auch
+  nach einer Auswahl in der Liste: Wert aus `value_labels`, Einheit aus `unit_dropdowns`), alle Punkte
+  einer Parameterstudie als Tabelle (Studiengrößen zuerst; zu breite Tabellen werden geteilt, jede mit
+  Punktnummer und Studiengröße; Punkt ohne Lösung "–"), Einheiten-Warnungen, Hinweise, Residuen (ohne
+  Vorgaben). Kopf: Dateiname, Pfad, Datum, Programm- und CoolProp-Version. `pdf_export` kennt weder Löser
+  noch Fenster: `main._report_blocks` liefert Bausteine (Title, Heading, Paragraph, Code, Table, Space),
+  `layout()` setzt sie auf A4-Seiten (Zeichenbefehle; `page_lines()` liefert die Textzeilen - damit prüfen
+  die Tests den Inhalt ohne PDF-Leser), `write_pdf()` zeichnet mit dem PDF-Backend von matplotlib (keine
+  neue Abhängigkeit; DejaVu-Schriften aus matplotlib, Text kopierbar: `pdf.fonttype` 42, `parse_math=False`
+  - ein `$` im Blatt ist keine Formel; ⓘ fehlt der Schrift und wird "(i)"). Geschrieben wird in eine
+  Zwischendatei daneben und dann umbenannt (eine geöffnete/gesperrte Zieldatei bleibt heil, Meldung).
+  **Lösung und Text müssen zusammengehören**: `_solved_text` ist der Text beim letzten Lösen (None nach
+  New/Open/Clear); weicht der Editor davon ab oder wurde nicht gelöst, fragt der Export (Ja: lösen und
+  exportieren, Nein: exportieren mit Vermerk im PDF, Abbrechen). `_solve_impl` verwirft `last_analysis`
+  schon vor dem Einlesen (sonst stünden nach einem Einlesefehler Warnungen des vorigen Laufs im PDF)
+- **Undo/Redo** (`_setup_undo_bindings`): die Tasten legt Tk je Fenstersystem in den virtuellen Ereignissen
+  `<<Undo>>`/`<<Redo>>` fest (Windows Strg+Z / Strg+Y, macOS Cmd+Z / Cmd+Umschalt+Z, X11 Strg+Z /
+  Strg+Umschalt+Z, je mit Feststelltaste); das Programm bindet diese Ereignisse und ergänzt nur
+  (`_EXTRA_UNDO_KEYS`: macOS Cmd+Y und Strg+Z/Y, Windows Strg+Umschalt+Z, X11 Strg+Y). **Nie `Command`
+  (= Mod1) außerhalb von macOS binden**: unter Windows ist Mod1 der Zustand von NumLock (unter X11 meist
+  Alt) - die frühere Bindung `<Command-z>`/`<Command-y>` machte unter Windows bei eingeschaltetem NumLock
+  aus jedem kleinen z ein Rückgängig und aus jedem y ein Wiederherstellen (die Buchstaben ließen sich nicht
+  tippen; Z, Y und x gingen). `test_gui.py` stellt Windows nach (virtuelle Ereignisse wie in Tk für
+  Windows, Zustandsbit Mod1 = NumLock); Cmd+Umschalt+Z lässt sich unter macOS nicht als Ereignis erzeugen
+  (Tk macht aus Umschalt+z das Zeichen Z) - geprüft wird dort Tks Zuordnung
 - Beispielblatt ("☰ Examples" / Edit > Insert Example): Wasser/Dampf, feuchte Luft, Strahlung,
   Heizkurve (value/quantity, Spreizung in K), Rohrströmung (IF), wirtschaftliche Dämmdicke
   (MINIMIZE), NH3 mit REFERENCE, ideale Gase (IG: Heizwert CH4, Zellspannung H2/O2, Dampfreformer

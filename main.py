@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+from datetime import datetime
 
 # Unterdrücke macOS-spezifische Warnungen
 if sys.platform == 'darwin':
@@ -91,6 +92,13 @@ try:
 except ImportError:
     MATPLOTLIB_AVAILABLE = False
 
+# PDF-Export (zeichnet mit dem PDF-Backend von matplotlib)
+try:
+    import pdf_export
+    PDF_AVAILABLE = True
+except ImportError:
+    PDF_AVAILABLE = False
+
 # Versuche CoolProp Version zu ermitteln
 try:
     import CoolProp
@@ -124,6 +132,9 @@ def theme_color(name: str) -> str:
     selbst umfärbt (Canvas der Zeilennummern, ttk-Stil)."""
     return COLORS[name][0 if ctk.get_appearance_mode() == "Light" else 1]
 
+
+# Bedienhinweis in der Info-Zeile einer Parameterstudie (gehört nicht ins PDF)
+PLOT_HINT = "Use Plot menu for visualization"
 
 # Schriftgröße des Gleichungs-Editors (pt)
 FONT_SIZE_MIN = 6
@@ -589,6 +600,17 @@ Several sweep variables / lists are combined point by point
 After solving: Plot > New Plot Window (several curves) or
 Plot > Quick Plot X-Y.
 
+FILES AND PDF:
+--------------
+File > Save stores the sheet as text (.hes, .txt). File > Export
+PDF (Ctrl+P) writes the equations with their line numbers and the
+solution into a PDF file, to hand in or to check a calculation
+later: results in alphabetical order with the units shown, all
+points of a parametric study, messages, unit warnings, hints and
+residuals. Equations or solution can also be exported alone. If
+the sheet was changed after the last Solve, the export offers to
+solve first - otherwise the PDF says so.
+
 VIEW:
 -----
 Line numbers beside the equations (messages name the line):
@@ -627,6 +649,19 @@ def pretty_unit(unit: str) -> str:
         return 'K'
     unit = unit.replace('degC', '°C').replace('degF', '°F')
     return re.sub(r'(?<![A-Za-z])um(?![A-Za-z])', 'µm', unit)
+
+
+def name_sort_key(name: str):
+    """
+    Schlüssel für die alphabetische Reihenfolge von Größen, so wie man sie in einer Liste sucht:
+    ohne Unterschied zwischen Groß- und Kleinschreibung (nach den Zeichencodes stünden alle
+    Großbuchstaben vor allen kleinen: Q_zu und T_1 vor eta und h_1) und Ziffernfolgen nach ihrem
+    Zahlenwert (T_2 vor T_10). Bei sonst gleichem Namen der klein geschriebene zuerst (m vor M,
+    wie DIN 5007). Sortiert wird der angezeigte Name (cp, lambda, sigma#), nicht der interne.
+    """
+    shown = display_name(name)
+    parts = re.split(r'(\d+)', shown.lower())
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)], shown.swapcase()
 
 
 def fluid_help_text() -> str:
@@ -776,6 +811,10 @@ class EquationSolverApp(ctk.CTk):
         self.power_display_unit = ctk.StringVar(value="kW")  # Standard: kW (statt W)
         # Änderung einer Anzeige-Einstellung -> Ergebnisse sofort neu anzeigen
         self._last_results_args = None
+        # Für den PDF-Export: Text des Blatts beim letzten Lösen (None: nicht gelöst) und die
+        # vollständige Meldung (die Info-Zeile kürzt lange Meldungen)
+        self._solved_text = None
+        self._full_message = None
         for display_var in (self.temp_display_unit, self.pressure_display_unit,
                             self.energy_display_unit, self.power_display_unit):
             display_var.trace_add("write", lambda *args: self._refresh_results())
@@ -1548,9 +1587,28 @@ class EquationSolverApp(ctk.CTk):
         )
         res_label.grid(row=0, column=1, sticky="e", padx=5)
 
+    @staticmethod
+    def _unit_warning_texts(warning):
+        """
+        Texte einer Einheiten-Warnung für Anzeige und PDF: (Kopfzeile, Art, Faktor,
+        [(Gleichung, Einheiten)], Hinweis). Art und Faktor sind leer, wenn sie nichts aussagen.
+        """
+        name = warning.variable.lstrip("⚠ ").strip()
+        is_variable = bool(re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name))
+        kind = "Dimensionsfehler" if is_variable and "Dimensionsfehler" in warning.explanation else ""
+        # Umrechnungsfaktor nur, wenn er etwas aussagt (z.B. 100 für bar·m³ vs kJ)
+        factor = f"Faktor {warning.conversion_factor:g}×" if warning.conversion_factor not in (0, 1) else ""
+        equations = [(readable(eq), unmangle(unit) if unit else "(dimensionslos)")
+                     for eq, unit in warning.units.items()]
+        if kind:
+            hint = f"⚠ Einheit von {display_name(name)} oder die Gleichung prüfen!"
+        else:
+            hint = "⚠ Prüfen Sie die Einheiten in Ihren Gleichungen!"
+        return (f"Variable: {display_name(name)}" if is_variable else name), kind, factor, equations, hint
+
     def _add_unit_warning_row(self, parent, warning, row: int):
         """Fügt eine Zeile für eine Einheiten-Warnung hinzu."""
-        import re
+        head, kind, factor, equations, hint = self._unit_warning_texts(warning)
 
         # Main container für diese Warnung
         warning_frame = ctk.CTkFrame(parent, fg_color=COLORS["bg_dark"], corner_radius=4)
@@ -1561,16 +1619,13 @@ class EquationSolverApp(ctk.CTk):
         var_frame = ctk.CTkFrame(warning_frame, fg_color="transparent")
         var_frame.pack(fill="x", padx=8, pady=(5, 2))
 
-        name = warning.variable.lstrip("⚠ ").strip()
-        is_variable = bool(re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name))
-        kind = "Dimensionsfehler" if "Dimensionsfehler" in warning.explanation else ""
         ctk.CTkLabel(
-            var_frame, text=f"Variable: {display_name(name)}" if is_variable else name,
+            var_frame, text=head,
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=COLORS["warning"],
             anchor="w"
         ).pack(side="left")
-        if is_variable and kind:
+        if kind:
             ctk.CTkLabel(
                 var_frame, text=kind,
                 font=ctk.CTkFont(size=11, weight="bold"),
@@ -1578,35 +1633,30 @@ class EquationSolverApp(ctk.CTk):
                 anchor="e"
             ).pack(side="right")
 
-        # Umrechnungsfaktor nur, wenn er etwas aussagt (z.B. 100 für bar·m³ vs kJ)
-        if warning.conversion_factor not in (0, 1):
+        if factor:
             ctk.CTkLabel(
-                var_frame, text=f"Faktor {warning.conversion_factor:g}×",
+                var_frame, text=factor,
                 font=ctk.CTkFont(size=11, weight="bold"),
                 text_color=COLORS["error"],
                 anchor="e"
             ).pack(side="right", padx=(0, 10))
 
         # Gleichungen mit Einheiten-Info (je Gleichung zwei Zeilen, umbrechend)
-        for eq, unit in warning.units.items():
+        for equation, units in equations:
             ctk.CTkLabel(
-                warning_frame, text=f"• {readable(eq)}",
+                warning_frame, text=f"• {equation}",
                 font=ctk.CTkFont(size=11),
                 text_color=COLORS["text"],
                 anchor="w", justify="left", wraplength=520
             ).pack(fill="x", padx=15, pady=(1, 0))
             ctk.CTkLabel(
-                warning_frame, text=f"   {unmangle(unit) if unit else '(dimensionslos)'}",
+                warning_frame, text=f"   {units}",
                 font=ctk.CTkFont(size=11),
                 text_color=COLORS["accent"],
                 anchor="w", justify="left", wraplength=520
             ).pack(fill="x", padx=15, pady=(0, 1))
 
         # Hinweis
-        if is_variable and kind:
-            hint = f"⚠ Einheit von {display_name(name)} oder die Gleichung prüfen!"
-        else:
-            hint = "⚠ Prüfen Sie die Einheiten in Ihren Gleichungen!"
         ctk.CTkLabel(
             warning_frame, text=hint,
             font=ctk.CTkFont(size=10),
@@ -1793,6 +1843,12 @@ class EquationSolverApp(ctk.CTk):
         file_menu.add_command(label="Save", command=self.save_file, accelerator="Ctrl+S")
         file_menu.add_command(label="Save As...", command=self.save_file_as)
         file_menu.add_separator()
+        export_menu = tk.Menu(file_menu, tearoff=0)
+        export_menu.add_command(label="Equations and Solution...", command=self.export_pdf, accelerator="Ctrl+P")
+        export_menu.add_command(label="Equations...", command=lambda: self.export_pdf(solution=False))
+        export_menu.add_command(label="Solution...", command=lambda: self.export_pdf(equations=False))
+        file_menu.add_cascade(label="Export PDF", menu=export_menu)
+        file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.quit)
 
         # Edit Menü
@@ -1840,6 +1896,7 @@ class EquationSolverApp(ctk.CTk):
             "<Control-n>": self.new_file,
             "<Control-o>": self.open_file,
             "<Control-s>": self.save_file,
+            "<Control-p>": self.export_pdf,
             "<F5>": self.solve,
             "<F6>": self.toggle_theme,
             "<F7>": self.toggle_line_numbers,
@@ -1873,11 +1930,31 @@ class EquationSolverApp(ctk.CTk):
             self.equations_text._textbox.bind(
                 sequence, lambda event: self.after_idle(self._export_clipboard), add="+")
 
-        # Undo/Redo bindings (works on both Windows/Linux and macOS)
-        self.equations_text.bind("<Control-z>", self._undo)
-        self.equations_text.bind("<Command-z>", self._undo)
-        self.equations_text.bind("<Control-y>", self._redo)  # Windows/Linux
-        self.equations_text.bind("<Command-y>", self._redo)  # macOS
+        self._setup_undo_bindings()
+
+    # Undo/Redo: die klassischen Tasten legt Tk selbst je Fenstersystem in den virtuellen
+    # Ereignissen <<Undo>>/<<Redo>> fest (Windows: Strg+Z / Strg+Y, macOS: Cmd+Z / Cmd+Umschalt+Z,
+    # X11: Strg+Z / Strg+Umschalt+Z, jeweils auch mit Feststelltaste). Hier nur die Tasten, die
+    # zusätzlich gelten sollen. "Command" (= Mod1) ist NUR unter macOS eine Taste: unter Windows
+    # ist Mod1 der Zustand von NumLock, unter X11 meist Alt. Eine Bindung <Command-z> machte unter
+    # Windows bei eingeschaltetem NumLock aus jedem kleinen z ein Rückgängig und aus jedem y ein
+    # Wiederherstellen - die Buchstaben ließen sich nicht tippen.
+    _EXTRA_UNDO_KEYS = {
+        "aqua": {"<<Undo>>": ("<Control-Key-z>", "<Control-Lock-Key-Z>"),
+                 "<<Redo>>": ("<Command-Key-y>", "<Command-Lock-Key-Y>",
+                              "<Control-Key-y>", "<Control-Lock-Key-Y>")},
+        "win32": {"<<Redo>>": ("<Control-Shift-Key-Z>", "<Control-Shift-Lock-Key-z>")},
+        "x11": {"<<Redo>>": ("<Control-Key-y>", "<Control-Lock-Key-Y>")},
+    }
+
+    def _setup_undo_bindings(self, windowing_system: Optional[str] = None):
+        """Undo/Redo am Editor über die virtuellen Ereignisse von Tk (siehe _EXTRA_UNDO_KEYS)."""
+        textbox = self.equations_text._textbox
+        system = windowing_system or self.tk.call("tk", "windowingsystem")
+        for virtual, sequences in self._EXTRA_UNDO_KEYS.get(system, {}).items():
+            textbox.event_add(virtual, *sequences)
+        textbox.bind("<<Undo>>", self._undo)
+        textbox.bind("<<Redo>>", self._redo)
 
     def _export_clipboard(self):
         """Aktuellen Tk-Zwischenablageinhalt an das Betriebssystem übergeben."""
@@ -2020,6 +2097,180 @@ class EquationSolverApp(ctk.CTk):
         else:
             self.file_label.configure(text="Unsaved")
 
+    # === PDF-Export ===
+
+    def _solution_outdated(self, text: str) -> bool:
+        """Gehört die angezeigte Lösung nicht zu diesem Text (geändert oder noch nicht gelöst)?"""
+        return self._solved_text is None or self._solved_text.rstrip() != text.rstrip()
+
+    def export_pdf(self, equations: bool = True, solution: bool = True) -> bool:
+        """
+        File > Export PDF: schreibt die Gleichungen (mit Zeilennummern) und/oder die Lösung als PDF.
+
+        Gehört die angezeigte Lösung nicht zum Text im Editor, wird gefragt, ob vorher gelöst
+        werden soll: ein Bericht aus neuen Gleichungen und alten Ergebnissen ließe sich nicht
+        nachvollziehen. Ohne neue Lösung steht der Unterschied im PDF.
+        Liefert True, wenn die Datei geschrieben wurde.
+        """
+        if self._solving:
+            return False
+        if not PDF_AVAILABLE:
+            messagebox.showerror("Export PDF", "Der PDF-Export benötigt das Paket matplotlib "
+                                               "(Installation erneut ausführen, siehe INSTALLATION.md).")
+            return False
+        text = self.equations_text.get("1.0", "end-1c")
+        if not text.strip():
+            messagebox.showinfo("Export PDF", "Das Blatt ist leer - es gibt nichts zu exportieren.")
+            return False
+        if solution and self._solution_outdated(text):
+            reason = ("Das Blatt ist noch nicht gelöst." if self._solved_text is None
+                      else "Die Gleichungen wurden seit der letzten Lösung geändert.")
+            answer = messagebox.askyesnocancel(
+                "Export PDF",
+                f"{reason}\n\nVor dem Export lösen?\n\n"
+                "Ja: lösen und mit den neuen Ergebnissen exportieren\n"
+                "Nein: ohne neue Lösung exportieren (im PDF vermerkt)")
+            if answer is None:
+                return False
+            if answer:
+                self.solve()
+
+        if self.current_file:
+            folder, name = os.path.split(self.current_file)
+            initial = {"initialdir": folder, "initialfile": os.path.splitext(name)[0] + ".pdf"}
+        else:
+            initial = {"initialfile": "equations.pdf"}
+        filepath = _suppress_macos_warning(lambda: filedialog.asksaveasfilename(
+            title="Export PDF", filetypes=[("PDF Files", "*.pdf")], defaultextension=".pdf", **initial))
+        if not filepath:
+            return False
+
+        created = datetime.now()
+        title = os.path.basename(self.current_file) if self.current_file else "Untitled"
+        try:
+            blocks = self._report_blocks(text, equations, solution, created)
+            pages = pdf_export.write_pdf(filepath, blocks, title=title,
+                                         program=f"HVAC Equation Solver {__version__}", created=created)
+        except Exception as e:
+            messagebox.showerror("Export PDF", f"Das PDF konnte nicht geschrieben werden:\n{e}\n\n"
+                                               "Ist die Datei in einem anderen Programm geöffnet?")
+            self.status_label.configure(text="PDF export failed")
+            return False
+        self.status_label.configure(
+            text=f"Exported: {os.path.basename(filepath)} ({pages} page{'' if pages == 1 else 's'})")
+        return True
+
+    def _report_blocks(self, text: str, equations: bool, solution: bool, created: datetime) -> list:
+        """Bausteine des PDF-Berichts (siehe pdf_export): Kopf, Gleichungen, Lösung."""
+        title = os.path.basename(self.current_file) if self.current_file else "Untitled"
+        program = f"HVAC Equation Solver {__version__}"
+        if COOLPROP_VERSION:
+            program += f", CoolProp {COOLPROP_VERSION}"      # die Stoffwerte hängen von der Version ab
+        lines = ([self.current_file] if self.current_file else []) + [f"Exported {created:%Y-%m-%d %H:%M} · {program}"]
+        blocks = [pdf_export.Title(title, lines)]
+        if equations:
+            blocks += [pdf_export.Heading("Equations"), pdf_export.Code(text)]
+        if solution:
+            blocks += self._solution_blocks(text)
+        return blocks
+
+    def _solution_blocks(self, text: str) -> list:
+        """
+        Die Lösung, wie das Fenster sie zeigt, als Bausteine: Status und Meldung, Ergebnisse
+        (alphabetisch, in den angezeigten Einheiten - auch nach einer Auswahl in der Liste),
+        alle Punkte einer Parameterstudie, Einheiten-Warnungen, Hinweise und Residuen.
+        """
+        Paragraph, Table, Heading = pdf_export.Paragraph, pdf_export.Table, pdf_export.Heading
+        blocks = [Heading("Solution")]
+        if self._solved_text is None:
+            return blocks + [Paragraph("Nicht gelöst - das Blatt wurde vor dem Export nicht gelöst (Solve, F5).",
+                                       color="dim")]
+        if self._solution_outdated(text):
+            blocks.append(Paragraph("Achtung: Die Gleichungen wurden nach dieser Lösung geändert - die Ergebnisse "
+                                    "gehören zu einem früheren Stand des Blatts.", color="warning", bold=True))
+
+        # Status, Zählung und Meldung wie im Karteireiter Results
+        status = self.result_status_label.cget("text")
+        if status:
+            color = "success" if "FOUND" in status else ("warning" if "PARTIAL" in status else "error")
+            blocks.append(Paragraph(status, color=color, bold=True))
+        solution, solve_msg = (self._last_results_args or ({}, ""))[:2]
+        info = self.info_label.cget("text").replace(PLOT_HINT, "")
+        if self._full_message and info.endswith("...") and self._full_message.startswith(info[:-3]):
+            info = self._full_message                       # die Info-Zeile kürzt lange Meldungen
+        info = re.sub(r" {3,}", "   ", info).strip()
+        stats = readable(solve_msg or "").strip()
+        if stats and stats != info and stats != "Partial solution":
+            blocks.append(Paragraph(stats, color="dim"))
+        if info:
+            is_error = tuple(self.info_label.cget("text_color")) == tuple(COLORS["error"])
+            blocks.append(Paragraph(info, color="error" if is_error else "text"))
+
+        # Ergebnisse: Einzelwerte als Liste, Größen einer Parameterstudie als Tabelle über alle Punkte
+        names = sorted(solution, key=name_sort_key)
+        scalars = []
+        for var in (name for name in names if not isinstance(solution[name], np.ndarray)):
+            value, unit = self._display_values(var, solution[var])
+            label, dropdown = self.value_labels.get(var), self.unit_dropdowns.get(var)
+            scalars.append([display_name(var),
+                            label.cget("text") if label is not None else self._value_text(value),
+                            dropdown.get() if dropdown is not None else unit])
+        if scalars:
+            blocks += [Heading(f"Results ({len(scalars)})", 2),
+                       Table(["Variable", "Value", "Unit"], scalars, align="lrl")]
+        arrays = [name for name in names if isinstance(solution[name], np.ndarray)]
+        if arrays:
+            sweeps = [name for name in (self.last_sweep_vars or {}) if name in arrays]    # Reihenfolge im Blatt
+            points = max(len(solution[name]) for name in arrays)
+            columns, units, data = ["#"], [""], []
+            for var in sweeps + [name for name in arrays if name not in sweeps]:
+                values, unit = self._display_values(var, solution[var])
+                columns.append(display_name(var))
+                units.append(unit or ("-" if var in getattr(self, '_dimensionless_results', ()) else ""))
+                data.append([self._value_text(float(v)) if np.isfinite(v) else "–" for v in np.ravel(values)])
+            rows = [[str(index + 1)] + [column[index] if index < len(column) else "" for column in data]
+                    for index in range(points)]
+            blocks += [Heading(f"Parametric Study ({points} points)", 2),
+                       Table(columns, rows, units=units, align="r" * len(columns),
+                             key_columns=1 + min(len(sweeps), 2))]
+
+        analysis = self.last_analysis
+        warnings = list(getattr(analysis, "unit_warnings", None) or [])
+        if warnings:
+            blocks.append(Heading(f"⚠ Unit Warnings ({len(warnings)})", 2))
+            for warning in warnings:
+                head, kind, factor, equations, hint = self._unit_warning_texts(warning)
+                blocks.append(Paragraph(" - ".join(part for part in (head, kind, factor) if part),
+                                        color="warning", bold=True))
+                for equation, equation_units in equations:
+                    blocks.append(Paragraph(equation, bullet="•", indent=10))
+                    blocks.append(Paragraph(equation_units, color="dim", indent=20))
+                blocks += [Paragraph(hint, color="warning", indent=10), pdf_export.Space(4)]
+        hints = [readable(hint) for hint in (getattr(analysis, "hints", None) or [])]
+        if hints:
+            blocks.append(Heading(f"Hinweise ({len(hints)})", 2))
+            blocks += [Paragraph(hint, bullet="•") for hint in hints]
+
+        # Residuen wie im Karteireiter Residuals (ohne die Vorgaben: ihr Residuum ist null)
+        if analysis is not None:
+            rows = [[readable(item.original), "direct", f"{item.residual:.2E}"] for item in analysis.direct_evals]
+            rows += [[readable(item.original), "iterative", f"{item.residual:.2E}"]
+                     for item in analysis.single_unknowns]
+            for block in analysis.blocks:
+                rows += [[readable(equation), f"block {block.block_number}", f"{residual:.2E}"]
+                         for equation, residual in zip(block.equations, block.residuals)]
+            if rows:
+                blocks += [Heading(f"Residuals ({len(rows)})", 2),
+                           Paragraph("Linke minus rechte Seite jeder Gleichung mit den Werten der Lösung, in "
+                                     "SI-Einheiten. Solved: direkt ausgewertet (direct), eine Unbekannte iterativ "
+                                     "bestimmt (iterative) oder gemeinsam in einem Block gelöst (block n).",
+                                     color="dim"),
+                           Table(["Equation", "Solved", "Residual"], rows, align="llr", wrap_column=0)]
+                blocks += [Paragraph(f"Block {block.block_number}: " + ", ".join(
+                               display_name(name) for name in sorted(block.variables, key=name_sort_key)), color="dim")
+                           for block in analysis.blocks]
+        return blocks
+
     # === Lösen ===
 
     def solve(self):
@@ -2053,10 +2304,13 @@ class EquationSolverApp(ctk.CTk):
         self.update()
 
         equations_text = self.equations_text.get("1.0", "end-1c")
+        self._solved_text = equations_text      # der PDF-Export prüft, ob die Lösung zum Text gehört
 
         # Alte Lösung verwerfen, BEVOR geparst wird - sonst bliebe sie bei einem
         # Parse-Fehler (z.B. unbekannte Einheit) stehen und Plot zeigte alte Daten
+        # (ebenso Warnungen, Hinweise und Residuen des vorigen Laufs im PDF)
         self.last_solution = None
+        self.last_analysis = None
         self._kelvin_display = set()     # Anzeige-Festlegungen des vorigen Laufs gelten nicht
         self._dimensionless_results = set()
 
@@ -2879,6 +3133,13 @@ class EquationSolverApp(ctk.CTk):
                              for v in val]), unit
         return self._si_to_unit(val, unit), unit
 
+    @staticmethod
+    def _value_text(value) -> str:
+        """Zahl wie in der Ergebnisliste: sechs Stellen, sehr große und sehr kleine Beträge mit Exponent."""
+        if abs(value) >= 1e6 or (abs(value) < 1e-4 and value != 0):
+            return f"{value:.6e}"
+        return f"{value:.6g}"
+
     def clear_results(self):
         """Löscht die Ergebnisanzeige."""
         # Status zurücksetzen
@@ -2888,6 +3149,8 @@ class EquationSolverApp(ctk.CTk):
         self.hints_label.configure(text="")
         self.hints_content = None
         self._last_results_args = None
+        self._solved_text = None
+        self._full_message = None
         self.result_stats_label.configure(text="")
         self.info_label.configure(text="", text_color=COLORS["text_dim"])
 
@@ -2937,7 +3200,7 @@ class EquationSolverApp(ctk.CTk):
         has_arrays = any(isinstance(v, np.ndarray) for v in solution.values())
         if has_arrays:
             n_points = max(len(v) for v in solution.values() if isinstance(v, np.ndarray))
-            info_text = f"Parametric Study: {n_points} points          Use Plot menu for visualization"
+            info_text = f"Parametric Study: {n_points} points          {PLOT_HINT}"
         else:
             info_text = f"Equations: {n_eq}          Unknowns: {n_var}          Status: {status}"
         self.info_label.configure(text=info_text)
@@ -2948,7 +3211,7 @@ class EquationSolverApp(ctk.CTk):
 
         # Variablen-Tabelle
         row_idx = 0
-        for var in sorted(solution.keys(), key=display_name):     # wie angezeigt: cp, lambda, sigma#
+        for var in sorted(solution.keys(), key=name_sort_key):    # alphabetisch nach dem angezeigten Namen
             val = solution[var]
 
             # Zeile erstellen
@@ -2984,10 +3247,7 @@ class EquationSolverApp(ctk.CTk):
                     if finite.size < len(val):
                         val_text += f" ({len(val) - finite.size}× nan)"
             else:
-                if abs(display_val) >= 1e6 or (abs(display_val) < 1e-4 and display_val != 0):
-                    val_text = f"{display_val:.6e}"
-                else:
-                    val_text = f"{display_val:.6g}"
+                val_text = self._value_text(display_val)
 
             # Unit Dropdown oder Platzhalter (rechts außen, vor Value)
             if has_unit and not isinstance(val, np.ndarray):
@@ -3087,14 +3347,7 @@ class EquationSolverApp(ctk.CTk):
             else:
                 new_val = unit_value.to(new_unit)
 
-            # Formatiere Wert
-            if abs(new_val) >= 1e6 or (abs(new_val) < 1e-4 and new_val != 0):
-                val_text = f"{new_val:.6e}"
-            else:
-                val_text = f"{new_val:.6g}"
-
-            # Update Label
-            self.value_labels[var].configure(text=val_text)
+            self.value_labels[var].configure(text=self._value_text(new_val))
         except Exception as e:
             print(f"Unit conversion error for {var}: {e}")
 
@@ -3102,6 +3355,7 @@ class EquationSolverApp(ctk.CTk):
                     status_color: Optional[str] = None):
         """Zeigt eine Fehlermeldung im Results Tab an (Info-Zeile, umbrechend)."""
         message = readable(message or "")  # _kw_lambda -> lambda, EQUILIBRIUM-Gleichungen als Anweisung
+        self._full_message = message       # ungekürzt für den PDF-Export
         self.result_status_label.configure(text=status_text,
                                            text_color=status_color or COLORS["error"])
         if len(message) > 1000:
@@ -3294,7 +3548,7 @@ class EquationSolverApp(ctk.CTk):
         auto_texts = {}   # automatisch (grau) eingetragener Text je Variable
         shown_texts = {}  # angezeigter Text gespeicherter Startwerte (unverändert -> Blockzeile bleibt)
 
-        for var in sorted(all_vars, key=display_name):
+        for var in sorted(all_vars, key=name_sort_key):
             row = ctk.CTkFrame(scroll_frame, fg_color="transparent")
             row.pack(fill="x", pady=2)
 
@@ -3508,7 +3762,7 @@ class EquationSolverApp(ctk.CTk):
         # Größen der Parameterstudie zuerst (Reihenfolge im Blatt, Vorauswahl x-Achse), dann die übrigen
         arrays = [k for k, v in self.last_solution.items() if isinstance(v, np.ndarray)]
         sweeps = [k for k in getattr(self, 'last_sweep_vars', {}) if k in arrays]
-        array_vars = sweeps + sorted(k for k in arrays if k not in sweeps)
+        array_vars = sweeps + sorted((k for k in arrays if k not in sweeps), key=name_sort_key)
         shown_names = {display_name(v): v for v in array_vars}  # Anzeige -> intern
 
         dialog = ctk.CTkToplevel(self)

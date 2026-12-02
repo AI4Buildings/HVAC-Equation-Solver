@@ -33,8 +33,11 @@ sudo apt install python3 python3-venv python3-tk
 ## 2. Programm herunterladen
 
 **Variante A – ohne Git (empfohlen):**
-1. Auf der GitHub-Seite des Projekts rechts auf **„Releases“** klicken.
-2. Bei der neuesten Version unter „Assets“ **„Source code (zip)“** herunterladen.
+1. Die Seite der neuesten Version öffnen:
+   <https://github.com/AI4Buildings/HVAC-Equation-Solver/releases/latest>
+   (oder auf der [GitHub-Seite des Projekts](https://github.com/AI4Buildings/HVAC-Equation-Solver) auf **„Releases“** klicken –
+   am Rechner rechts, am Handy weiter unten).
+2. Dort unter „Assets“ **„Source code (zip)“** herunterladen.
 3. Die ZIP-Datei entpacken und den Ordner an einen festen Ort legen, z. B.
    - Windows: `C:\Users\<Name>\HVAC-Equation-Solver`
    - macOS/Linux: `~/HVAC-Equation-Solver`
@@ -100,7 +103,8 @@ z. B. in `Dokumente/Thermodynamik`. Bei einem Update wird der Programmordner ers
 
 ## 6. Update auf eine neue Version
 
-Die aktuelle Version steht auf GitHub unter **„Releases“**. Ein Update braucht Internet.
+Die aktuelle Version steht auf GitHub unter **„Releases“**:
+<https://github.com/AI4Buildings/HVAC-Equation-Solver/releases/latest>. Ein Update braucht Internet.
 
 **Variante A – ohne Git:**
 1. Programm schließen.

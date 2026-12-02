@@ -32,17 +32,21 @@ Equation solver for teaching and rapid calculation of thermodynamic state change
 - **GUI**: Modern CustomTkinter interface with plotting capabilities; display units selectable
   per quantity and in the Settings (°C/K, bar/Pa, kJ/J, kW/W); line numbers beside the equations;
   dark and light mode (white background and black text for a projector)
+- **PDF export**: the equations with their line numbers and the solution (results, parameter study,
+  messages, unit warnings, hints, residuals) as a PDF file, to hand in or to check a calculation later
 - **Language**: menus in English, messages and hints in German (teaching use at a German-speaking
   university)
 
 ## Installation
 
 The solver runs **locally and offline**; internet is only needed once for installation
-and for updates. **Step-by-step instructions for students (German): [INSTALLATION.md](INSTALLATION.md)**
+and for updates. **Step-by-step instructions for students (German):
+[INSTALLATION.md](https://github.com/AI4Buildings/HVAC-Equation-Solver/blob/main/INSTALLATION.md)**
 
 Short version:
 1. Install Python 3.12 from <https://www.python.org/downloads/> (Windows: tick "Add python.exe to PATH").
-2. Download the latest release (GitHub → Releases → *Source code (zip)*) and unzip it.
+2. Download the [latest release](https://github.com/AI4Buildings/HVAC-Equation-Solver/releases/latest) (*Source code (zip)*
+   under "Assets") and unzip it.
 3. Install once: double-click `installieren_windows.bat` (Windows) / `installieren_mac.command`
    (macOS), or run `./install.sh` (Linux). This creates a local environment `.venv`
    in the program folder with the packages from `requirements.txt`.
@@ -79,9 +83,18 @@ python3 main.py
   comment character and is reported - `name#` is a built-in constant). Line numbers beside the
   equations (messages name the line; *View > Line Numbers* or F7 hides them). The button
   *Constants* inserts a constant at the cursor
-- **Right panel**, tab *Results*: values with a selectable display unit per quantity, status line
+- **Right panel**, tab *Results*: values in alphabetical order (upper and lower case together,
+  numbers by value: `T_2` before `T_10`) with a selectable display unit per quantity, status line
   and messages; tab *Residuals*: equations, blocks and residuals, unit warnings (⚠) and hints (ⓘ)
-- **Menus**: File (`.hes`, `.txt`), Edit (Insert Example, Insert Constant), View (font size
+- **PDF export** (*File > Export PDF* or Ctrl+P): writes the equations with their line numbers and
+  the solution as shown in the right panel - results in the displayed units, every point of a
+  parameter study as a table, messages, unit warnings, hints and residuals - into one PDF (A4), with
+  file name, date, program and CoolProp version. Equations or solution can also be exported alone.
+  If the sheet was changed after the last *Solve*, the export offers to solve first; otherwise the
+  PDF states that the results belong to an earlier version of the sheet
+- **Undo / redo** in the equation sheet with the keys of the system: Ctrl+Z and Ctrl+Y (or
+  Ctrl+Shift+Z) on Windows and Linux, Cmd+Z and Cmd+Shift+Z (or Cmd+Y) on macOS
+- **Menus**: File (`.hes`, `.txt`, Export PDF), Edit (Insert Example, Insert Constant), View (font size
   6-36 pt, Line Numbers, Light Mode), Solve (F5, Initial Values), Plot (plot windows for parameter
   studies, with zoom/pan/save), Settings (display units), Help (function reference, fluid list with
   all CoolProp and `IG:` species)
@@ -107,6 +120,7 @@ HVAC-Equation-Solver/
 ├── units.py             # Unit handling and conversion
 ├── unit_constraints.py  # Unit propagation and consistency checking
 ├── diagnostics.py       # Generic error analysis (structure, numerics, name hints)
+├── pdf_export.py        # PDF export of equations and solution (drawn with matplotlib)
 ├── version.py           # Program version (shown in title and status bar)
 ├── requirements.txt     # Required packages
 ├── install.sh / start.sh                          # Install/start (macOS, Linux)
@@ -923,7 +937,7 @@ and heat-transfer problems both with and without units and compares them with
 independently computed reference values (CoolProp, analytical solutions, literature values
 for heating values and fuel cell voltages).
 The computing modules also have a self-test: `python3 <module>.py` (parser, solver, optimizer, units,
-unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium).
+unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, pdf_export).
 
 ## License
 

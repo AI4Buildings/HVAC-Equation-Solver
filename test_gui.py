@@ -47,6 +47,11 @@ MESSAGES = []
 for _name in ("showinfo", "showerror", "showwarning"):
     setattr(messagebox, _name, lambda *a, _n=_name, **k: MESSAGES.append((_n, a)))
 
+# Rückfrage des PDF-Exports (lösen vor dem Export?): Antwort None = abbrechen
+ASKED = []
+_next_answer = [None]
+messagebox.askyesnocancel = lambda *a, **k: (ASKED.append(a), _next_answer[0])[1]
+
 _next_open_path = [""]
 _next_save_path = [""]
 _open_calls = []
@@ -195,7 +200,7 @@ app.deiconify()
 app.update()
 tb = app.equations_text._textbox
 original = "T_1 = 450 °C\nh = enthalpy(water, T=T_1, p=1 bar)"
-for seq in ("<Control-o>", "<Control-s>", "<Control-plus>", "<Control-minus>",
+for seq in ("<Control-o>", "<Control-s>", "<Control-p>", "<Control-plus>", "<Control-minus>",
             "<Control-equal>"):
     set_text(original)
     _next_open_path[0] = ""            # Open-Dialog "abgebrochen"
@@ -210,6 +215,115 @@ for seq in ("<Control-o>", "<Control-s>", "<Control-plus>", "<Control-minus>",
           repr(get_text()[:30]))
     if seq == "<Control-o>":
         check("<Control-o> öffnet genau einen Dialog", len(_open_calls) == n_open + 1)
+    if seq == "<Control-p>":
+        check("<Control-p> ruft den PDF-Export genau einmal auf (Rückfrage, da nicht gelöst)", len(ASKED) == 1,
+              str(len(ASKED)))
+
+print("\n=== Undo/Redo: klassische Tasten, z und y bleiben Buchstaben ===")
+# Zustandsbits eines Tastenereignisses in Tk: Umschalt, Feststelltaste, Strg, Mod1.
+# Mod1 ist unter macOS die Befehlstaste (Command), unter Windows der Zustand von NumLock.
+SHIFT, LOCK, CTRL, MOD1 = 0x1, 0x2, 0x4, 0x8
+TWO_STEPS = "a = 1\nb = 2"
+
+
+def typed(*keys):
+    """Editor mit zwei Undo-Schritten ('a = 1', dann Zeile 'b = 2'), Tasten (Zeichen, Zustand)
+    senden - liefert den Text danach."""
+    app.equations_text.delete("1.0", "end")
+    tb.edit_reset()
+    for part in ("a = 1", "\nb = 2"):
+        tb.insert("end", part)
+        tb.edit_separator()
+    tb.mark_set("insert", "end-1c")
+    tb.focus_force()
+    app.update()
+    for key in keys:
+        if isinstance(key, str):                      # virtuelles Ereignis, z.B. "<<Redo>>"
+            tb.event_generate(key)
+        else:
+            tb.event_generate(f"<KeyPress-{key[0]}>", state=key[1])
+        app.update()
+    return get_text()
+
+
+for letter, state in (("z", 0), ("y", 0), ("Z", SHIFT), ("Y", SHIFT), ("x", 0)):
+    check(f"Taste {letter} schreibt den Buchstaben", typed((letter, state)) == TWO_STEPS + letter,
+          repr(typed((letter, state))))
+native = MOD1 if sys.platform == "darwin" else CTRL
+check("Rückgängig mit der Taste des Systems (macOS Cmd+Z, sonst Strg+Z)", typed(("z", native)) == "a = 1",
+      repr(typed(("z", native))))
+check("Zweimal Rückgängig", typed(("z", native), ("z", native)) == "", repr(typed(("z", native), ("z", native))))
+check("Wiederherstellen mit Y (Strg+Y bzw. Cmd+Y)", typed(("z", native), ("y", native)) == TWO_STEPS,
+      repr(typed(("z", native), ("y", native))))
+check("Virtuelle Ereignisse <<Undo>> / <<Redo>> (die Tasten legt Tk je System fest)",
+      typed("<<Undo>>") == "a = 1" and typed("<<Undo>>", "<<Redo>>") == TWO_STEPS, repr(typed("<<Undo>>", "<<Redo>>")))
+if sys.platform == "darwin":
+    # Cmd+Umschalt+Z lässt sich unter macOS nicht als Ereignis erzeugen (Tk macht aus Umschalt+z das
+    # Zeichen Z, ein echter Tastendruck mit Befehlstaste liefert z) - geprüft wird Tks Zuordnung
+    check("macOS: Cmd+Umschalt+Z ist weiter Wiederherstellen (Zuordnung von Tk unverändert)",
+          "<Shift-Mod1-Key-z>" in tb.tk.splitlist(tb.tk.call("event", "info", "<<Redo>>"))
+          and "<Mod1-Key-z>" in tb.tk.splitlist(tb.tk.call("event", "info", "<<Undo>>")),
+          str(tb.tk.call("event", "info", "<<Redo>>")))
+    check("macOS: Strg+Z / Strg+Y gelten weiter", typed(("z", CTRL)) == "a = 1"
+          and typed(("z", CTRL), ("y", CTRL)) == TWO_STEPS, repr(typed(("z", CTRL), ("y", CTRL))))
+check("Befehlstaste (Mod1) ist nur unter macOS an Undo/Redo gebunden",
+      not [seq for system in ("win32", "x11")
+           for sequences in EquationSolverApp._EXTRA_UNDO_KEYS[system].values() for seq in sequences
+           if re.search(r"Command|Mod1|M1-", seq)]
+      and not [seq for seq in tb.bind() if re.search(r"Key-[zyZY]>", seq)], str(tb.bind()))
+
+if sys.platform in ("darwin", "win32"):
+    # Windows nachgestellt: die virtuellen Ereignisse wie in Tk für Windows (tk.tcl), dazu die
+    # Bindungen des Programms für Windows. Tk meldet dort NumLock als Mod1 - mit <Command-z>
+    # am Editor wurde aus dem kleinen z ein Rückgängig, aus dem y ein Wiederherstellen.
+    WINDOWS_EVENTS = {
+        "<<Undo>>": ("<Control-Key-z>", "<Control-Lock-Key-Z>"),
+        "<<Redo>>": ("<Control-Key-y>", "<Control-Lock-Key-Y>"),
+        "<<Cut>>": ("<Control-Key-x>", "<Shift-Key-Delete>", "<Control-Lock-Key-X>"),
+        "<<Copy>>": ("<Control-Key-c>", "<Control-Key-Insert>", "<Control-Lock-Key-C>"),
+        "<<Paste>>": ("<Control-Key-v>", "<Shift-Key-Insert>", "<Control-Lock-Key-V>"),
+    }
+
+    def set_virtual_events(events):
+        for virtual, sequences in events.items():
+            for seq in tb.tk.splitlist(tb.tk.call("event", "info", virtual)):
+                tb.tk.call("event", "delete", virtual, seq)
+            tb.tk.call("event", "add", virtual, *sequences)
+
+    saved_events = {virtual: tb.tk.splitlist(tb.tk.call("event", "info", virtual)) for virtual in WINDOWS_EVENTS}
+    # macOS: "bind Text <Command-KeyPress> {# nothing}" - das gibt es unter Windows nicht
+    saved_class_binding = tb.tk.call("bind", "Text", "<Mod1-KeyPress>")
+    try:
+        set_virtual_events(WINDOWS_EVENTS)
+        tb.tk.call("bind", "Text", "<Mod1-KeyPress>", "")
+        app._setup_undo_bindings("win32")
+        NUM = MOD1
+        for name, keys, expected in (
+                ("z bei NumLock schreibt z", [("z", NUM)], TWO_STEPS + "z"),
+                ("y bei NumLock schreibt y", [("y", NUM)], TWO_STEPS + "y"),
+                ("x bei NumLock schreibt x", [("x", NUM)], TWO_STEPS + "x"),
+                ("Z (Umschalt) bei NumLock schreibt Z", [("Z", NUM | SHIFT)], TWO_STEPS + "Z"),
+                ("z bei NumLock und Feststelltaste schreibt Z", [("Z", NUM | LOCK)], TWO_STEPS + "Z"),
+                ("z ohne NumLock schreibt z", [("z", 0)], TWO_STEPS + "z"),
+                ("Strg+Z macht rückgängig (NumLock an)", [("z", CTRL | NUM)], "a = 1"),
+                ("Strg+Z macht rückgängig (NumLock aus)", [("z", CTRL)], "a = 1"),
+                ("Strg+Z mit Feststelltaste macht rückgängig", [("Z", CTRL | LOCK | NUM)], "a = 1"),
+                ("Strg+Y stellt wieder her (NumLock an)", [("z", CTRL | NUM), ("y", CTRL | NUM)], TWO_STEPS),
+                ("Strg+Y stellt wieder her (NumLock aus)", [("z", CTRL), ("y", CTRL)], TWO_STEPS),
+                ("Strg+Umschalt+Z stellt wieder her", [("z", CTRL | NUM), ("Z", CTRL | SHIFT | NUM)], TWO_STEPS),
+                ("y nach Strg+Z schreibt y, stellt nicht wieder her", [("z", CTRL | NUM), ("y", NUM)], "a = 1y"),
+                ("z nach Strg+Z schreibt z, kein zweites Rückgängig", [("z", CTRL | NUM), ("z", NUM)], "a = 1z"),
+        ):
+            result = typed(*keys)
+            check(f"Windows: {name}", result == expected, repr(result))
+    finally:
+        set_virtual_events(saved_events)
+        tb.tk.call("bind", "Text", "<Mod1-KeyPress>", saved_class_binding)
+        app._setup_undo_bindings()
+    check("Tasten des eigenen Systems nach dem Windows-Test wiederhergestellt",
+          all(tuple(tb.tk.splitlist(tb.tk.call("event", "info", virtual))) == tuple(sequences)
+              for virtual, sequences in saved_events.items())
+          and typed(("z", native)) == "a = 1" and typed(("z", 0)) == TWO_STEPS + "z")
 
 print("\n=== Zwischenablage: Einfügen, Kopieren, Ausschneiden ===")
 import subprocess
@@ -1161,10 +1275,31 @@ check("Edit > Insert Constant, View > Line Numbers und Light Mode vorhanden",
       == ["Line Numbers", "Light Mode (Projector)"])
 solve("T = 500 K\nA = 2 m^2\nQ = sigma#*A*T^4\nm = 2 kg\nF_G = m*g#\nsigma = 3\ny = 2*sigma")
 check("Konstanten in den Ergebnissen: Name mit #, Wert und Einheit; eigene Größe sigma daneben",
-      shown_rows() == ["A", "F_G", "Q", "T", "g#", "m", "sigma", "sigma#", "y"]
+      shown_rows() == ["A", "F_G", "g#", "m", "Q", "sigma", "sigma#", "T", "y"]
       and abs(shown("_cn_sigma")[0] - 5.670374e-08) < 1e-13 and shown("_cn_sigma")[1] == "W/(m^2*K^4)"
       and abs(shown("Q")[0] - 7.087968) < 1e-5 and shown("Q")[1] == "kW" and shown("F_G") == (19.6133, "N")
       and shown("y")[0] == 6.0, f"{shown_rows()} {shown('_cn_sigma')} {shown('Q')} {shown('F_G')}")
+# Ergebniszeilen alphabetisch, wie man einen Namen in der Liste sucht: ohne Unterschied zwischen
+# Groß- und Kleinschreibung (nach Zeichencodes standen alle Großbuchstaben vor allen kleinen),
+# Ziffernfolgen nach ihrem Zahlenwert, angezeigte Namen (lambda, cp, sigma#)
+solve("T_10 = 10\nT_2 = 2\nT_1 = 1\neta = 0.5\nQ_zu = 4\nh_1 = 3\nA = 7\na = 8\nm_dot = 1\nM = 2\nm = 3\n"
+      "lambda = 0.04\nh_2s = 5\nh_2 = 6\nx = Q_zu*eta\nZ = 2*x\ny = Z + sigma#")
+check("Ergebniszeilen alphabetisch (ohne Groß-/Kleinschreibung, T_2 vor T_10, klein vor groß)",
+      shown_rows() == ["a", "A", "eta", "h_1", "h_2", "h_2s", "lambda", "m", "M", "m_dot", "Q_zu", "sigma#",
+                       "T_1", "T_2", "T_10", "x", "y", "Z"], str(shown_rows()))
+check("Sortierschlüssel: Unterstrich vor Buchstaben, Zahlen nach Wert, interne Namen wie angezeigt",
+      sorted(["Ta", "T_a", "T", "T1", "T_1s", "T_1", "x_12", "x_2", "_kw_cp", "c_p", "p01", "p1"], key=main.name_sort_key)
+      == ["c_p", "_kw_cp", "p01", "p1", "T", "T1", "T_1", "T_1s", "T_a", "Ta", "x_2", "x_12"],
+      str(sorted(["Ta", "T_a", "T", "T1", "T_1s", "T_1", "x_12", "x_2", "_kw_cp", "c_p", "p01", "p1"],
+                 key=main.name_sort_key)))
+solve("T = 0:10:20 °C\nb = 2*value(T, K)\nB = 3*b\na_2 = b + 1\na_10 = b + 2\nc = 5")
+check("Parameterstudie: Ergebniszeilen in derselben alphabetischen Reihenfolge",
+      shown_rows() == ["a_2", "a_10", "b", "B", "c", "T"], str(shown_rows()))
+dialog = open_dialog(app.show_initial_values_dialog)
+names = [w.cget("text") for w in all_children(dialog) if isinstance(w, ctk.CTkLabel) and w.cget("text").endswith(":")]
+dialog.destroy()
+check("Initial Values: Größen in derselben Reihenfolge", [n for n in names if n in ("a_2:", "a_10:", "b:", "B:")]
+      == ["a_2:", "a_10:", "b:", "B:"], str(names))
 solve("sigma# = 5.67e-8\nq = sigma#*2")
 check("sigma# belegen: Meldung mit Zeile", "Zeile 1" in app.info_label.cget("text")
       and "kann nicht belegt werden" in app.info_label.cget("text"), app.info_label.cget("text"))
@@ -1316,6 +1451,171 @@ row = next(r for r in app.var_rows_container.winfo_children() if r.winfo_childre
 check("Ergebniszeile: Wert und Einheit vor dem Namen eingepasst (5.670374e-08 wird nicht beschnitten)",
       row.pack_slaves()[-1] is row.winfo_children()[0] and app.value_labels["_cn_sigma"].cget("text") == "5.670374e-08",
       str([type(w).__name__ for w in row.pack_slaves()]))
+
+# ---------------------------------------------------------------------------
+print("\n=== PDF-Export: Gleichungen und Lösung ===")
+import pdf_export
+from datetime import datetime as _datetime
+from CoolProp.CoolProp import PropsSI
+
+
+def report_lines(equations=True, solution=True):
+    """Textzeilen des Berichts, wie ihn der Export für den aktuellen Stand setzt."""
+    blocks = app._report_blocks(get_text(), equations, solution, _datetime(2026, 12, 2, 10, 15))
+    return [line for page in pdf_export.layout(blocks) for line in pdf_export.page_lines(page)]
+
+
+def export_to(name, **parts):
+    """Export in eine Datei im Testordner; liefert (Rückgabe, Pfad)."""
+    path = os.path.join(TMP, name)
+    if os.path.exists(path):
+        os.remove(path)
+    _next_save_path[0] = path
+    return app.export_pdf(**parts), path
+
+
+def pdf_pages(path):
+    with open(path, "rb") as stream:
+        data = stream.read()
+    return len(re.findall(rb"/Type\s*/Page(?![A-Za-z])", data)) if data.startswith(b"%PDF-") else 0
+
+
+file_menu = app.nametowidget(menubar.entrycget(0, "menu"))
+export_index = [i for i in range(file_menu.index("end") + 1)
+                if file_menu.type(i) == "cascade" and file_menu.entrycget(i, "label") == "Export PDF"]
+export_menu = app.nametowidget(file_menu.entrycget(export_index[0], "menu")) if export_index else None
+check("File > Export PDF mit drei Einträgen (beides, Gleichungen, Lösung)",
+      export_menu is not None and [export_menu.entrycget(i, "label") for i in range(export_menu.index("end") + 1)]
+      == ["Equations and Solution...", "Equations...", "Solution..."])
+
+PDF_SHEET = ("{Erwärmung}\nm = 2 kg\nc = 4.18 kJ/(kg*K)\nT_1 = 20 °C\nT_2 = 60 °C\nQ = m*c*(T_2 - T_1)\n"
+             "W = 5 bar\nE = Q + W\nx^2 + y^2 = 25\nx*y = 12\nlambda = 0.04 W/(m*K)\nE_b = Eb(T_2, 5)")
+app.new_file()
+app.current_file = os.path.join(TMP, "Aufgabe 3.hes")
+solve(PDF_SHEET)
+ASKED.clear()
+written, path = export_to("aufgabe.pdf")
+check("Export schreibt ein PDF, ohne Rückfrage bei aktueller Lösung", written is True and pdf_pages(path) >= 1
+      and not ASKED and app.status_label.cget("text").startswith("Exported: aufgabe.pdf"),
+      f"{written} {ASKED} {app.status_label.cget('text')}")
+check("Seitenzahl der Datei wie gesetzt",
+      pdf_pages(path) == len(pdf_export.layout(app._report_blocks(get_text(), True, True, _datetime.now()))))
+lines = report_lines()
+check("Kopf: Dateiname, Pfad, Programmversion", lines[0] == "Aufgabe 3.hes" and lines[1] == app.current_file
+      and f"HVAC Equation Solver {main.__version__}" in lines[2], str(lines[:3]))
+start = lines.index("Equations")
+check("Gleichungen mit den Zeilennummern des Editors",
+      lines[start + 1:start + 13] == [f"{n} {text}" for n, text in enumerate(PDF_SHEET.split("\n"), start=1)],
+      str(lines[start + 1:start + 13]))
+check("Status und Meldung der Lösung", "● SOLUTION FOUND" in lines
+      and "Equations: 5 Unknowns: 5 Status: OK" in [" ".join(line.split()) for line in lines],
+      str(lines[lines.index("Solution"):lines.index("Solution") + 4]))
+first = lines.index("Results (11)") + 2 if "Results (11)" in lines else 0
+rows = [" ".join(line.split()) for line in lines[first:first + 11]]
+check("Ergebnisse alphabetisch wie im Fenster, mit Wert und Einheit",
+      [row.split()[0] for row in rows] == ["c", "E", "E_b", "lambda", "m", "Q", "T_1", "T_2", "W", "x", "y"]
+      and [row.split()[0] for row in rows] == shown_rows() and rows[0] == "c 4.18 kJ/(kg*K)"
+      and "Q 334.4 kJ" in rows and "T_2 60 °C" in rows and "lambda 0.04 W/(m*K)" in rows, str(rows))
+app.unit_dropdowns["Q"].set("J")
+app._on_unit_changed("Q", "J")
+check("Im Fenster gewählte Einheit steht auch im PDF", "Q 334400 J" in [" ".join(row.split()) for row in report_lines()],
+      str([row for row in report_lines() if row.startswith("Q ")]))
+flat = "\n".join(lines)
+check("Einheiten-Warnung mit Gleichung und Einheiten", "⚠ Unit Warnings (1)" in lines
+      and "Variable: E - Dimensionsfehler" in lines and any("Q in J, W in Pa" in line for line in lines), flat[-900:])
+check("Hinweis ausgeschrieben, ⓘ nicht als fehlendes Zeichen", "Hinweise (1)" in lines
+      and "gilt als 5 m" in flat and "ⓘ" not in flat)
+check("Residuen aller Gleichungen mit Lösungsweg",
+      any(" ".join(line.split()) == "Q = m*c*(T_2 - T_1) direct 0.00E+00" for line in lines)
+      and sum("block 1" in line for line in lines) == 2
+      and "Block 1: x, y" in lines, flat[-600:])
+check("Nur Gleichungen: keine Lösung im PDF", "Solution" not in report_lines(solution=False)
+      and "6 Q = m*c*(T_2 - T_1)" in report_lines(solution=False))
+check("Nur Lösung: keine Gleichungen im PDF", "Equations" not in report_lines(equations=False)
+      and "● SOLUTION FOUND" in report_lines(equations=False))
+
+# Lösung gehört nicht mehr zum Text: Rückfrage - Ja löst neu, Nein vermerkt es, Abbrechen schreibt nichts
+set_text(PDF_SHEET.replace("m = 2 kg", "m = 4 kg"))
+ASKED.clear()
+_next_answer[0] = None
+written, path = export_to("geaendert.pdf")
+check("Geändertes Blatt: Rückfrage; Abbrechen schreibt keine Datei", written is False and len(ASKED) == 1
+      and "geändert" in ASKED[0][1] and not os.path.exists(path), str(ASKED))
+_next_answer[0] = False
+written, path = export_to("geaendert.pdf")
+lines = report_lines()
+check("Nein: Export mit Vermerk, alte Ergebnisse bleiben als alt erkennbar", written is True and pdf_pages(path) >= 1
+      and any(line.startswith("Achtung: Die Gleichungen wurden nach dieser Lösung geändert") for line in lines)
+      and "2 m = 4 kg" in lines and any(" ".join(line.split()) == "m 2 kg" for line in lines),
+      str([line for line in lines if line.startswith(("Achtung", "m "))]))
+_next_answer[0] = True
+written, path = export_to("geaendert.pdf")
+lines = report_lines()
+check("Ja: vor dem Export neu gelöst, kein Vermerk", written is True and abs(app.last_solution["Q"] - 668800.0) < 1e-6
+      and any(" ".join(line.split()) == "Q 668.8 kJ" for line in lines)
+      and not any(line.startswith("Achtung") for line in lines), str(app.last_solution.get("Q")))
+ASKED.clear()
+written, path = export_to("gleichungen.pdf", solution=False)
+set_text(get_text() + "\n")
+check("Nur Gleichungen: nie eine Rückfrage; Leerzeile am Ende ist keine Änderung", written is True and not ASKED
+      and not app._solution_outdated(get_text()))
+
+# Noch nicht gelöst
+app.new_file()
+set_text("a = 1\nb = 2*a")
+_next_answer[0] = False
+ASKED.clear()
+written, path = export_to("ungeloest.pdf")
+check("Nicht gelöstes Blatt: Rückfrage nennt es; ohne Lösen steht 'Nicht gelöst' im PDF",
+      written is True and len(ASKED) == 1 and "noch nicht gelöst" in ASKED[0][1]
+      and any(line.startswith("Nicht gelöst") for line in report_lines())
+      and report_lines()[0] == "Untitled" and "Results" not in "\n".join(report_lines()))
+app.new_file()
+MESSAGES.clear()
+written, path = export_to("leer.pdf")
+check("Leeres Blatt: Meldung, keine Datei", written is False and not os.path.exists(path)
+      and MESSAGES and MESSAGES[-1][0] == "showinfo", str(MESSAGES))
+
+# Fehler beim Einlesen: Meldung im PDF, nichts vom vorigen Lauf (Warnungen, Hinweise, Residuen)
+solve(PDF_SHEET)
+solve("T = 20 Grad\ny = 2*T")
+lines = report_lines()
+check("Fehlermeldung im PDF, keine Warnungen/Residuen des vorigen Laufs", "● ERROR" in lines
+      and any("Grad" in line and "Zeile 1" in line for line in lines)
+      and not any(line.startswith(("⚠ Unit Warnings", "Hinweise", "Residuals", "Results")) for line in lines),
+      str(lines[-6:]))
+solve("x = 1")
+app._show_error("Anfang " + "sehr lange Meldung " * 70 + "Ende der Meldung")
+check("Lange Meldung: im Fenster gekürzt, im PDF vollständig", app.info_label.cget("text").endswith("...")
+      and "Ende der Meldung" in "\n".join(report_lines()))
+
+# Parameterstudie: alle Punkte als Tabelle, Größe der Studie zuerst, Punkt ohne Lösung als Strich
+solve("T = [20 40 -400 80] °C\np = 2 bar\nh = enthalpy(water, T=T, p=p)\nb = 2*value(T, °C)\nB = 3")
+lines = report_lines()
+head = lines.index("Parametric Study (4 points)")
+check("Parameterstudie: Kopf mit Einheiten, Studiengröße zuerst, übrige alphabetisch",
+      lines[head + 1].split() == ["#", "T", "b", "h"] and lines[head + 2].split() == ["°C", "-", "kJ/kg"],
+      str(lines[head + 1:head + 3]))
+check("Parameterstudie: jeder Punkt eine Zeile, Punkt ohne Lösung mit Strich",
+      [line.split()[:2] for line in lines[head + 3:head + 7]] == [["1", "20"], ["2", "40"], ["3", "-400"], ["4", "80"]]
+      and lines[head + 3].split() == ["1", "20", "40", f"{PropsSI('H', 'T', 293.15, 'P', 2e5, 'Water') / 1000:.6g}"]
+      and lines[head + 5].split()[2:] == ["-800", "–"], str(lines[head + 3:head + 7]))
+check("Parameterstudie: Einzelwerte in der Liste, Meldung zu den gescheiterten Punkten",
+      "Results (2)" in lines and any(" ".join(line.split()) == "p 2 bar" for line in lines)
+      and "● PARTIAL SOLUTION" in lines and "Use Plot menu" not in "\n".join(lines), str(lines[:12]))
+_next_answer[0] = None
+written, path = export_to("studie.pdf")
+check("Parameterstudie als PDF geschrieben", written is True and pdf_pages(path) >= 1)
+
+# Schreibfehler: Meldung statt Absturz
+MESSAGES.clear()
+_next_save_path[0] = os.path.join(TMP, "gibt_es_nicht", "x.pdf")
+check("Nicht schreibbares Ziel: Fehlermeldung mit dem gewählten Pfad, Rückgabe False", app.export_pdf() is False
+      and MESSAGES and MESSAGES[-1][0] == "showerror" and _next_save_path[0] in MESSAGES[-1][1][1]
+      and ".tmp" not in MESSAGES[-1][1][1] and app.status_label.cget("text") == "PDF export failed", str(MESSAGES))
+check("Keine Zwischendateien im Zielordner", not [name for name in os.listdir(TMP) if name.endswith(".tmp")],
+      str(os.listdir(TMP)))
+app.current_file = None
 
 # ---------------------------------------------------------------------------
 app.destroy()
