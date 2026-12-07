@@ -434,6 +434,14 @@ except ImportError:
     HUMID_AIR_FUNCTIONS = {}
     HUMID_AIR_AVAILABLE = False
 
+# Wärmeübertragung: Nusselt, ViewFactor, Effectiveness
+try:
+    from heat_transfer import HEAT_TRANSFER_FUNCTIONS
+    HEAT_TRANSFER_AVAILABLE = True
+except ImportError:
+    HEAT_TRANSFER_FUNCTIONS = {}
+    HEAT_TRANSFER_AVAILABLE = False
+
 
 def _as_real(value):
     """
@@ -1344,6 +1352,8 @@ def _get_eval_context():
         context.update(RADIATION_FUNCTIONS)
     if HUMID_AIR_AVAILABLE:
         context.update(HUMID_AIR_FUNCTIONS)
+    if HEAT_TRANSFER_AVAILABLE:
+        context.update(HEAT_TRANSFER_FUNCTIONS)
     return context
 
 

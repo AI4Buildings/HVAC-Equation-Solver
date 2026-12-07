@@ -437,6 +437,19 @@ check("ln-Paare je Faktor: p_2 ist ein Druck (nicht Temperatur)", same_dim(r.get
 # Anzeige: Größenart aus den Faktoren, nicht aus der Dimension; Gleichstand -> Reihenfolge im Blatt
 r = propagate(["k = F/L"], {'F': 'N', 'L': 'm'})
 check("F/L in N/m (nicht kWh/m^2)", r.get('k') == 'N/m', str(r))
+# Wärmestrom je Länge (Rohrleitung, Raum im 2D-Schnitt): eigenes Label W/m - früher kg*m/s^3 ohne Auswahl
+r = propagate(["Q_l = H*q", "q_l = Q/L", "Q_k = 2*pi*lam*dT/ln(2)", "Q_s = Q_l + Q_k", "w = q_l*t_B", "Q_ges = Q_l*L",
+               "U_l = Q_k/dT"],
+              {'H': 'm', 'q': 'W/m^2', 'Q': 'W', 'L': 'm', 'lam': 'W/(m*K)', 'dT': 'delta_K', 't_B': 'h'})
+check("Wärmestrom je Länge -> W/m: Länge mal W/m^2, W durch m, W/(m K) mal K, Summe davon",
+      (r.get('Q_l'), r.get('q_l'), r.get('Q_k'), r.get('Q_s')) == ('W/m',) * 4, str(r))
+check("W/m mal Zeit -> kWh/m, mal Länge -> kW, durch K -> W/(m*K) (wie mit eingegebenem W/m)",
+      (r.get('w'), r.get('Q_ges'), r.get('U_l')) == ('kWh/m', 'kW', 'W/(m*K)'), str(r))
+r = propagate(["q_2 = 2*q_1", "Q = q_1*L"], {'q_1': 'kW/m', 'L': 'm'})
+check("in kW/m eingegeben: Vielfache bleiben kW/m", (r.get('q_2'), r.get('Q')) == ('kW/m', 'kW'), str(r))
+r = propagate(["F_t = F/t", "k = F/L"], {'F': 'N', 't': 's', 'L': 'm'})
+check("gleiche Dimension aus Kraft je Zeit: ebenfalls W/m (ein Label je Dimension); N/m bleibt N/m",
+      (r.get('F_t'), r.get('k')) == ('W/m', 'N/m'), str(r))
 r = propagate(["Q_a = q*t_H"], {'q': 'W/m^2', 't_H': 'h'})
 check("Leistung je Fläche mal Zeit -> kWh/m^2", r.get('Q_a') == 'kWh/m^2', str(r))
 r = propagate(["K_E = k_E*value(Q_a, kWh/m^2)"], {'k_E': ''})

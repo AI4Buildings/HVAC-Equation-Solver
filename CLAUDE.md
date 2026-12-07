@@ -18,6 +18,7 @@ pip install numpy scipy CoolProp matplotlib pint customtkinter
 | matplotlib | >= 3.7, < 4 | Diagramme und Plots |
 | pint | >= 0.23, < 1 | Einheitenhandling und Dimensionsanalyse |
 | customtkinter | >= 5.2, < 6 | Moderne GUI |
+| Pillow | mit matplotlib installiert | Skizzen im Auswahlfenster der Funktionen (kein eigener Eintrag in requirements.txt) |
 | tkinter | - | GUI (in Python Standard-Library enthalten) |
 
 ### Programm starten
@@ -50,6 +51,10 @@ equation_solver/
 ├── data/nasa/           # thermo.inp, LICENSE.txt, NOTICE.txt (NASA CEA, Apache 2.0, unverändert)
 ├── humid_air.py         # CoolProp HumidAirProp Wrapper für feuchte Luft
 ├── radiation.py         # Schwarzkörper-Strahlungsfunktionen (Planck, vektorisiert)
+├── heat_transfer.py     # Nusselt, ViewFactor, Effectiveness, CorrectionFactor: Katalog aller Anordnungen (Rechnung, Texte, Grenzen)
+├── function_browser.py  # Auswahlfenster mit Skizzen (Schaltfläche Functions)
+├── sketches.py          # zeichnet die Skizzen (matplotlib) nach data/sketches/, hell und dunkel
+├── data/sketches/       # Skizzen als PNG + source.sha256 (erzeugt: python3 sketches.py)
 ├── physical_constants.py  # Konstanten des Programms (sigma#, g#, R# ...) mit Wert und Einheit
 ├── units.py             # Einheitenhandling und Konvertierung (v3.0)
 ├── unit_constraints.py  # Einheiten-Propagation und Konsistenzprüfung (v3.0)
@@ -63,6 +68,7 @@ equation_solver/
 ├── test_unit_constraints.py  # Tests Einheiten-Propagation/Dimensionsprüfung
 ├── test_berechnungen.py # Berechnungsaufgaben Thermodynamik/Wärmeübertragung
 ├── test_optimierung.py  # Optimierung gegen analytische/scipy-Referenzen
+├── test_waermeuebertragung.py  # Nusselt/ViewFactor/Effectiveness/CorrectionFactor gegen numerische Lösungen
 ├── test_gui.py          # GUI-Tests (das Fenster holt kurz den Fokus)
 ```
 
@@ -73,6 +79,7 @@ python3 test_regressions.py       # Parser, Solver, Einheiten (~1 min)
 python3 test_unit_constraints.py  # Einheiten-Propagation, Dimensionsprüfung
 python3 test_berechnungen.py      # 82 Aufgaben mit/ohne Einheiten gegen Referenzwerte
 python3 test_optimierung.py       # Optimierung (MINIMIZE/MAXIMIZE), unabhängige Referenzen
+python3 test_waermeuebertragung.py  # Nusselt, ViewFactor, Effectiveness, CorrectionFactor (numerische Referenzen, ~20 s)
 python3 test_gui.py               # GUI headless (holt kurz den Fokus - nicht tippen)
 ```
 
@@ -84,8 +91,9 @@ Thermodynamik und Wärmeübertragung jeweils MIT und OHNE Einheiten und vergleic
 unabhängig berechneten Referenzwerten (CoolProp direkt, analytisch; IG: gegen Literaturwerte
 für Heizwert, Zellspannung, JANAF).
 Zusätzlich haben die Rechenmodule einen Selbsttest: `python3 <modul>.py` (parser, solver, optimizer, units,
-unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, pdf_export; `diagnostics.py` hat keinen,
-`physical_constants.py` druckt seine Tabelle, `main.py` startet das Programm).
+unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, heat_transfer, pdf_export;
+`diagnostics.py` hat keinen, `physical_constants.py` druckt seine Tabelle, `sketches.py` zeichnet die Skizzen neu,
+`main.py` startet das Programm).
 
 ### Entwicklung: Arbeitsweise und Prüfablauf
 
@@ -99,9 +107,12 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   soll die Funktionen zeigen
 - **Lokal, nicht in diesem Repo** (`Testbeispiele/` in `.gitignore`, hier nie committen - der Ordner ist ein
   eigenes, privates Git-Repository): 134 Lehrbeispiele mit
-  Lösungsblättern und Testberichten, `Testbeispiele/PROJEKTSTAND.md` (Stand, Festlegungen, offene
+  Lösungsblättern und Testberichten, 10 Funktionsbeispiele (`Testbeispiele/Funktionsbeispiele/`: jede
+  Anordnung von Nusselt, ViewFactor, Effectiveness, CorrectionFactor in einem Blatt mit unabhängig gerechnetem
+  Referenzwert - `Pruefskripte/funktionen_abdeckung.py` meldet eine Anordnung ohne Beispiel),
+  `Testbeispiele/PROJEKTSTAND.md` (Stand, Festlegungen, offene
   Punkte - bei Weiterarbeit zuerst lesen) und `Testbeispiele/Pruefskripte/alle_pruefungen.sh` -
-  vor jedem Push: alle Suiten und alle Lehrbeispiele mit Einheiten, ohne Einheiten (alles SI),
+  vor jedem Push: alle Suiten und alle Beispielblätter mit Einheiten, ohne Einheiten (alles SI),
   mit neutral umbenannten Variablen sowie Vergleich der Anzeige-Einheiten (rund 20 min, fast durchgehend
   mit Fenstern, die den Fokus holen)
 - Git: Arbeitsbranch (derzeit `fix/review-2026-10`), `main` per Fast-Forward; Commit, Push,
@@ -733,6 +744,127 @@ rho = HumidAir(rho_tot, T=25°C, rh=0.5, p_tot=1bar)
 - Groß-/Kleinschreibung egal: `Eb` = `eb` = `EB`, `Blackbody` = `blackbody` = `BlackBody`
 - Nicht definierte Argumente (NaN, gescheiterter Punkt einer Studie) ergeben NaN (früher Anteil 1 bzw. 0)
 
+### Wärmeübertragung (heat_transfer.py: Nusselt, ViewFactor, Effectiveness, CorrectionFactor)
+- Wunsch des Nutzers (07.12.2026): Auswahl mit Skizzen statt langer Gleichungen. Vier Familien nach dem
+  Muster von HumidAir - erstes Argument der Name der Anordnung, danach Schlüsselwörter:
+  `Nu_L = Nusselt(plate, Re=Re_L, Pr=Pr)`, `phi_12 = ViewFactor(rectangles_parallel, x=a, y=b, L=h)`,
+  `eps = Effectiveness(counterflow, NTU=NTU, C=C_star)`, `F = CorrectionFactor(crossflow_unmixed, NTU=NTU,
+  C=C_star)`. Ergebnis dimensionslos (mittlere Nußelt-Zahl, Sichtfaktor von Fläche 1 nach 2, Effektivität ε,
+  Korrekturfaktor F).
+- **Wärmeübertrager: Bezeichnungen wie im Skriptum des Nutzers** (Festlegung 07.12.2026, `Unterlagen/`,
+  Gl. 3.1 - 3.14): U statt k (U·A Übertragungsfähigkeit, im Blatt `UA`), Wärmekapazitätsströme `C_dot_h`,
+  `C_dot_c`, `C_dot_min`, `C_dot_max`, C* = C_dot_min/C_dot_max (Argument `C`, im Blatt `C_star`),
+  NTU = U·A/C_dot_min, Q_dot = ε·C_dot_min·(T_h,in - T_c,in) bzw. Q_dot = U·A·ΔT_log·F mit ΔT_log aus
+  T_h,in, T_h,out, T_c,in, T_c,out. **Effectiveness und CorrectionFactor erhalten dieselben NTU und C**
+  (dieselben `Argument`-Objekte `_NTU`, `_C`, dieselbe Angabe `_HX_DEFINITIONS` in Fenster, Kommentarzeile und
+  README; C außerhalb 0 ... 1 ist bei beiden eine Meldung). Formeln im Fenster schreiben C*. Hilfe, README,
+  Beispielblatt und Tests verwenden diese Namen.
+- **Darstellung der Formelzeichen** (Wunsch des Nutzers 07.12.2026: "den Punkt auch über den C setzen und min und
+  max etc. als Index ... wie es auch im Skript dargestellt ist"): die Katalogtexte bleiben in der Schreibweise
+  des Blatts (`C_dot_min`, `T_h,in`, `Nu_lam`); für die Anzeige zerlegt `heat_transfer.typeset()` sie in Stücke
+  (Text, tiefgestellt) - `_dot` wird der Punkt über dem Zeichen (Ċ, ṁ, Q̇ über Unicode NFC), der Rest der Index.
+  Ein Formelzeichen hat höchstens drei Buchstaben (auch mit Δ); Namen von Anordnungen und Aufrufe im Text
+  (`Effectiveness(..., C=C_star)`) bleiben wörtlich. Drei Ausgaben: Textfelder mit Marke `sub`
+  (`function_browser.insert_segments`: kleinere Schrift, tiefer - am Tk-Textfeld eingerichtet, weil
+  `CTkTextbox.tag_config` keine Schrift zulässt) für die Einzelansicht des Auswahlfensters
+  (`details_segments`) und das Hilfe-Fenster (`main.function_help_segments`: Erklärung der Wärmeübertrager
+  `HEAT_EXCHANGER_HELP` und Titel der Anordnungen; Beispiele und Schlüsselwörter wörtlich); `typeset_plain`
+  für Beschriftungen ohne Formatierung (Titel, Kacheln, Gruppen: Ċₘᵢₙ mit tiefgestellten Unicode-Zeichen, wo
+  es alle gibt, sonst mit Unterstrich); `typeset_markdown` (`<sub>`) für die README-Tabellen. Gilt für alle
+  vier Familien (Nu_lam, φ_12, f_1). **Nicht gesetzt wird, was man tippt**: der eingefügte Text für das Blatt
+  (`insert_text`), die Schlüsselwörter in der Spalte ARGUMENTS, `FUNCTION_HELP_TEXT` (roh, von den Tests
+  gelesen) und die Meldungen.
+- **Ein Katalog** (`heat_transfer.CATALOG`, 28 Nusselt, 17 ViewFactor, 12 Effectiveness, 21 CorrectionFactor)
+  ist die Quelle
+  für Rechnung, Signaturprüfung (`call_error`), Art der Argumente (`argument_kinds`: number, length,
+  offset = Länge mit Vorzeichen, angle), Grenzen (`range_violations`), Hilfe (`help_lines`), README
+  (`table_lines`), Auswahlfenster und eingefügten Text (`insert_text`). Texte des Katalogs englisch wie die
+  Oberfläche, Meldungen deutsch. Neue Anordnung: `_add(...)` im Katalog, Skizze in `sketches.py`, `python3
+  sketches.py`, Vergleichswert in `test_waermeuebertragung.py`, README-Tabellen neu aus `table_lines()`.
+- **Festlegungen**: Sichtfaktoren erhalten die Maße der Skizze (Längen in beliebiger Einheit, es zählen
+  Verhältnisse), nicht ξ/η. Winkel wie bei sin/cos: Zahl = Grad, Größen mit Winkeleinheit rechnet der
+  Parser um (`unit_constraints._angle_analysis`: Winkel-Argumente wie die Argumente von sin, `gamma=gamma`
+  -> `gamma=value(gamma, 'deg')`; Einheit im Aufruf `alpha=0.5 rad` -> Zahl in Grad,
+  `parser._convert_heat_transfer_argument`). **Außerhalb des Gültigkeitsbereichs wird gerechnet** und ein
+  Hinweis "ⓘ" gegeben (`main._heat_transfer_range_hints`: jeder Aufruf mit der Lösung ausgewertet, alle
+  Punkte einer Studie, innere Aufrufe laufen mit); ein Fehler ist nur, was nicht berechenbar ist (Re <= 0,
+  Tabelle verlassen, Geometrie unmöglich, C außerhalb 0 ... 1).
+- **Nußelt** (Skriptum in Anlehnung an VDI-Wärmeatlas 2013): `pipe` und `pipe_q` decken laminar (bis 2300,
+  mit hydrodynamischem Anlauf), Übergang (Interpolation bis 1e4) und turbulent (Gnielinski) in EINER
+  Funktion stetig ab - das Blatt braucht kein IF und der Solver keinen Sprung; die Grenze ist einheitlich
+  2300 (im Skriptum einmal 2320). `pipe_developed(_q)`: ausgebildete Laminarströmung. Sprünge der Quelle
+  bleiben (waagrechte Schicht bei Ra = 1708: 1 -> 1.34; horizontale Platte bei Ra·f_2 = 7e4; senkrechte
+  Schicht bei 1e7). Tabellen C(φ), C(γ) linear dazwischen, außerhalb eine Meldung (keine Extrapolation).
+  Jede Korrelation gehört zu einer Bezugslänge (`cylinder_cross`: L = π/2·D) - sie steht im Fenster und in
+  der eingefügten Kommentarzeile. Ergänzt und an Quellen bestätigt: Churchill-Bernstein, Dittus-Boelter,
+  Hollands (geneigte Luftschicht, Winkel gegen die Waagrechte).
+- **Sichtfaktoren**: 9 aus dem Skriptum (Marek/Nitsche 2007, Hamilton/Morgan 1952), 2 von Folien des
+  Nutzers (Zylinder - Platte, Zylinderreihe - Platte), ergänzt: geneigte Platten, Dreieck, Flächenelement
+  parallel/senkrecht zu einem Rechteck, Kugel - Kreisscheibe, konzentrische Kugeln. ALLE gegen numerische
+  Integration geprüft (in 2-D der Kern cos1·cos2/(2r), Strahlverfolgung bei Verdeckung); Rechtecke mit
+  gemeinsamer Kante über das Flächenelement integriert (der Kern des Flächenintegrals ist an der Kante
+  singulär) und über die Summenregel im Quader.
+- **ε-NTU** (Tabelle des Nutzers nach Mitchell/Braun 2012): Gegen-/Gleichstrom, Rohrbündel und Kreuzstrom
+  mit einem vermischten Strom gegen numerische Lösungen der Bilanzgleichungen (1e-9 und besser).
+  `crossflow_unmixed` ist die Näherung der Tabelle (bis rund 4 % neben der exakten Lösung),
+  `crossflow_unmixed_exact` die exakte Reihe (Mason: Summe P(k, NTU)·P(k, C·NTU)/(C·NTU) mit der
+  regularisierten unvollständigen Gammafunktion; gegen ein Kastenverfahren 2e-10). `crossflow_2pass`,
+  `crossflow_3pass`: Näherungen der Tabelle (Gegenstrom mal Korrektur), mit Table 13.1 des Buchs verglichen
+  (Bild des Nutzers 07.12.2026: alle Zeilen wie im Programm; Fußnote Kays/London 1964, Incropera 2011 - dort
+  stehen diese beiden Näherungen meines Wissens nicht, vermutlich Ausgleichskurven der Autoren). Prüfung auf
+  Druckfehler: gegen die exakte Lösung des Kreuzgegenstroms (im Durchgang beide Ströme unvermischt, dazwischen
+  vermischt - Kastenverfahren, Verkettung) höchstens 0.008 bzw. 0.005 in ε bis NTU = 5; eine eigene
+  Ausgleichsrechnung derselben Form ergibt Konstanten gleicher Größe (a 0.058 ... 0.066, b 0.38 ... 0.48 bzw.
+  a 0.039 ... 0.048, b 0.24 ... 0.34) und ist kaum genauer (0.0046 / 0.0035). Kein Hinweis auf einen
+  Druckfehler; eine Abweichung in der dritten Stelle wäre so nicht erkennbar. Mit nur EINER Rohrreihe je
+  Durchgang (ein Strom quer vermischt, wie die Überschrift der Tabellenzeile) liegt die exakte Lösung bei
+  großer NTU deutlich tiefer (bis 0.04 bei NTU = 5): die Näherungen passen zu Registern mit mehreren
+  Rohrreihen je Durchgang. Skripte: `Testbeispiele/Pruefskripte/laeufe/2026-12-07_funktionen/`.
+  Die Zeile "Kreuzstrom, Fluidgemisch" der Tabelle ist C_dot_max vermischt / C_dot_min unvermischt; ergänzt:
+  C_dot_min vermischt, beide vermischt, n Mantelgänge. Stetig bei C -> 0 und C -> 1 (expm1, Grenzwerte).
+- **Korrekturfaktor F** (`CorrectionFactor`, Vorschlag des Nutzers 07.12.2026; Skriptum Gl. 3.13, 3.14 und
+  Tabelle 3.2 nach VDI-Wärmeatlas 2013): Näherung F = 1/(1 + a·C*^(d·b)·NTU^b)^c für 11 Stromführungen
+  (Gleichstrom, Rohrbündel 1-2 und 1-4, reiner Kreuzstrom, 2/3 Rohrreihen in einem Durchgang, Kreuzgegenstrom
+  mit 2/3 Rohrreihen und Durchgängen, Platten 1-2, 1-3, 1-4), `crossflow_npass` (Gl. 3.14, n >= 4 Durchgänge,
+  darunter Hinweis), `counterflow` (F = 1) und `effectiveness` (exakt für jede Stromführung:
+  F = NTU_Gegenstrom(ε, C*)/NTU, mit log1p stetig bei C* -> 1).
+  **Unsymmetrische Stromführungen stehen zweimal im Katalog** (21 Einträge): die Gleichung ist nur für d = 0.5
+  symmetrisch in den beiden Strömen. Für d ≠ 0.5 gehören die Konstanten zu NTU und C EINES Stroms ("Strom 1":
+  Rohrseite bei den Rohrreihen, Strom mit einem Durchgang bei den Platten). Mit NTU = U·A/C_dot_min und C* gilt
+  die Gleichung wörtlich, wenn dieser Strom C_dot_min führt; führt ihn der andere, sind seine Größen NTU·C* und
+  1/C*, also F = 1/(1 + a·C*^((1 - d)·b)·NTU^b)^c (`_factor_fit(..., mirrored=True)`). Deshalb
+  `crossflow_2rows_cmin_tubes` / `crossflow_2rows_cmin_outside` (ebenso 3rows, 2rows_2pass, 3rows_3pass) und
+  `plate_1_2` / `plate_2_1` (ebenso 3, 4; im Namen die Durchgänge des Stroms mit C_dot_min zuerst) - wie
+  `crossflow_cmax_mixed` / `crossflow_cmin_mixed` bei Effectiveness; die Skizzen tragen an den Strömen die
+  Marken Ċ_min und Ċ_max. Zuerst (bis zum Abend des 07.12.) nahm die Funktion NTU und C von Strom 1 mit C > 1;
+  der Nutzer wollte auch hier C = C_dot_min/C_dot_max wie im Skriptum und hat die zwei Anordnungen am 07.12.2026
+  bestätigt ("es sollte so korrekt wie möglich sein" - ein Eintrag je Zeile, wörtlich nach Gl. 3.13, ist verworfen).
+  Beleg (exakte Lösungen: lineares Randwertproblem je Stromführung über das Matrixexponential, Platten als
+  Reihen-/Parallelschaltung, F = NTU_Gegenstrom/NTU): wörtlich mit d gerechnet, obwohl C_dot_min im anderen
+  Strom fließt, ist die Abweichung ein Vielfaches (C* >= 0.5: bis 10 % statt 2 %; C* >= 0.2: bis 29 % statt
+  5 %; im Test geprüft). Das betrifft den häufigsten Fall der Gebäudetechnik: Register mit Wasser in den Rohren
+  und der Luft als kleinerem Wärmekapazitätsstrom außen (alle Beispiele des Skriptums) - dort ist
+  `..._cmin_outside` die richtige Anordnung. Das Skriptum schreibt Gl. 3.13 mit C* und NTU ohne diese
+  Unterscheidung. Beim Rohrbündel 1-4 (d = 0.508) ist der Unterschied höchstens 0.6 %: ein Eintrag. Jede Zeile
+  trifft bei C* = 1 die exakte Lösung auf 1 %; Genauigkeit für F >= 0.75: 2.5 % bei C* >= 0.5, 6.5 % bei
+  C* >= 0.2 (steht im Fenster, im Test geprüft); Gl. 3.14: 1.5 % bei C* = 1, 4.5 % bei C* >= 0.5.
+  Der VDI-Wärmeatlas selbst lag nicht vor.
+- **Einbau**: `parser.HEAT_TRANSFER_FUNCTIONS` (Erkennung in jeder Schreibweise, erstes Argument ein Name,
+  `_convert_heat_transfer_call`, Signaturprüfung mit Zeile und Vorschlag "meinten Sie plate?"), Größen mit
+  dem Namen der Funktion gehen wie bei `cp = cp(...)`; `unit_constraints._heat_transfer_arguments`
+  (Ergebnis dimensionslos, Längen-Argumente -> m, Kennzahlen dimensionslos, Warnung bei falscher Dimension);
+  `solver._get_eval_context`. Vektorisiert (Parameterstudien), NaN bleibt NaN.
+- **Skizzen** (`sketches.py`, Festlegung 07.12.2026: Python/matplotlib statt PowerPoint): jede Skizze eine
+  kleine Funktion aus gemeinsamen Bausteinen (Maßlinie, Strömungspfeile, Flächenmarke, Winkelbogen,
+  schiefe Parallelprojektion) im Feld 8 x 6; Sichtfaktoren: Fläche 1 hellrot, Fläche 2 blau (Wunsch des
+  Nutzers 07.12.2026: phi_12 gilt von 1 nach 2, und Strahlung vom Warmen zum Kalten liest sich am
+  leichtesten); Strömung blau, Wärme und g rot. Bilder für hell und dunkel in `data/sketches/` (200 dpi), `source.sha256` hält die Prüfsumme von
+  `sketches.py` fest - `test_gui` meldet veraltete Bilder (`sketches.images_current()`). Die Skizzen zeigen
+  nur Geometrie und Formelzeichen der Argumente (dieselbe Skizze dient mehreren Korrelationen); bei den
+  unsymmetrischen Stromführungen des Korrekturfaktors tragen die Ströme die Marken Ċ_min und Ċ_max (zwei
+  Skizzen je Stromführung aus einem Baustein, `sketches._register`), die Skizze `hx_lmtd` die Temperaturen
+  T_h,in, T_h,out, T_c,in, T_c,out der Gleichung für ΔT_log.
+
 ## Einheiten
 
 **Wichtig:** Alle Berechnungen erfolgen intern in **SI-Basiseinheiten** (K, Pa, J, W).
@@ -976,6 +1108,7 @@ Dimensionslose Zahlen werden automatisch erkannt:
 | Masse | kg, g |
 | Massenstrom | kg/s, kg/h |
 | Wärmestromdichte | W/m² |
+| Wärmestrom je Länge | W/m, kW/m |
 | Wärmeübergangskoeff. | W/m²K |
 | Wärmedurchlasswiderstand | m²K/W |
 | Wellenlänge | µm, nm, m |
@@ -1120,6 +1253,22 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
 - **Konstanten einfügen**: Schaltfläche "Constants ▾" über den Gleichungen bzw. Edit > Insert Constant -
   Menü mit Name, Wert, Einheit, Bedeutung; die Auswahl fügt `name#` an der Schreibmarke ein
   (`insert_constant`)
+- **Funktionen der Wärmeübertragung einfügen**: Schaltfläche "Functions ▾" neben Constants bzw. Edit >
+  Insert Function - Menü mit den vier Familien, jede öffnet das Auswahlfenster (`function_browser.py`,
+  `show_function_browser`; ein offenes Fenster wird nach vorn geholt). Links Kacheln mit Skizze je Gruppe,
+  rechts große Skizze, Formel, Bezugslänge bzw. Definitionen (NTU, C*), Gültigkeit, Argumente, Quelle und der änderbare Text für das
+  Blatt; Insert (oder Doppelklick auf eine Kachel) fügt Kommentarzeile(n) und Aufruf als eigene Zeilen an
+  der Schreibmarke ein (`insert_function_text`, ein Undo-Schritt) und schließt das Fenster. Bilder als
+  `CTkImage` mit hellem und dunklem Bild (schaltet mit dem Erscheinungsbild um); fehlt eine Bilddatei,
+  zeichnet `sketches.image` sie im Speicher. Das Fenster ist nur über einem SICHTBAREN Hauptfenster
+  "transient": mit verstecktem Hauptfenster (GUI-Tests) fand Tk für den rollbaren Bereich mit Kacheln keine
+  Ruhelage und `update()` kehrte nicht zurück. Beim Schließen bricht das Fenster die Zeitgeber seiner Teile ab
+  (`function_browser.cancel_timers`): jedes CTkTextbox (customtkinter 5.2) hält eine after-Schleife mit einem
+  lambda am Laufen und beendet sie beim Zerstören nicht; Tk löscht den Rückruf, der Zeitgeber feuert 0.2 s
+  später trotzdem - und weil tkinter Rückrufe nach ihrer Speicheradresse benennt, traf er in der Menüprüfung
+  (71-mal öffnen, einfügen, schließen) Rückrufe der Kacheln des nächsten Fensters ("<lambda>() missing 1
+  required positional argument"). Die Hilfe-Fenster haben dieselbe Eigenheit der Bibliothek, dort ohne
+  beobachtete Folge
 - **Zeilennummern** neben den Gleichungen (`self.line_numbers`, ein tk.Canvas links vom Editor;
   View > Line Numbers bzw. F7, Vorgabe: eingeblendet). Gezeichnet aus `dlineinfo` der sichtbaren Zeilen
   in der Schrift des Editors; `_watch_line_numbers` vergleicht zehnmal je Sekunde eine kleine Signatur
@@ -1181,7 +1330,9 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
 - Beispielblatt ("☰ Examples" / Edit > Insert Example): Wasser/Dampf, feuchte Luft, Strahlung,
   Heizkurve (value/quantity, Spreizung in K), Rohrströmung (IF), wirtschaftliche Dämmdicke
   (MINIMIZE), NH3 mit REFERENCE, ideale Gase (IG: Heizwert CH4, Zellspannung H2/O2, Dampfreformer
-  mit EQUILIBRIUM);
+  mit EQUILIBRIUM), Wärmeübertragung (Nusselt(pipe) für das Rohr aus Beispiel 5, Gegenströmer mit
+  Effectiveness in den Bezeichnungen des Skriptums - C_dot_min, C_star, NTU = UA/C_dot_min -, Korrekturfaktor
+  für Kreuzstrom mit denselben NTU und C, Sichtfaktor Boden - Decke);
   `test_gui.py` prüft die Werte (Dämmdicke gegen die analytische Lösung)
 - View: Schriftgröße 6-36pt (Standard: 16pt)
 - Solve: F5 oder Button, Initial Values Dialog (Werte auch mit Einheit; schreibt den Block `{$Startwerte ... $}` ins Blatt)
@@ -1208,7 +1359,12 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   (-, %, ‰, g/kg), Feuchtebeladung mit Label kg/kg, 1/s auch in 1/h. Produkte/Quotienten zweier
   Größen mit Einheit (`_composed_label`): kürzt sich die Einheit auf eine (V_dot/V mit m3/h -> 1/h,
   V/V_dot -> h, A/L in mm), bleibt sie; Leistung mal Zeit je Länge/Volumen -> kWh/m, kWh/m³ (statt
-  N/bar). IF/max/min behalten eine gemeinsame Eingabe-Einheit. Ein Startwert mit Einheit legt die
+  N/bar). **Wärmestrom je Länge** hat seit 07.12.2026 ein eigenes Label mit Auswahl (`W/m`, `kW/m`;
+  `units.STANDARD_UNITS`, `COMPATIBLE_UNITS`, `unit_constraints._LABEL_ENTRIES`) - vorher erschien `Q_l = H*q`
+  (m mal W/m²), `q_l = Q/L` oder `2*pi*lam*dT` als `kg*m/s^3` ohne Auswahl (Befund an einer Raumbilanz im
+  2D-Schnitt, Wunsch des Nutzers: "Einheit W/m integrieren"). Ein Label je Dimension: auch Kraft je Zeit hieße
+  W/m. Bewusst KEIN typischer Startwert für diese Dimension - Startwerte und Wurzelwahl bleiben, wie sie waren
+  (Anzeige aller 144 Blätter vorher/nachher gleich). IF/max/min behalten eine gemeinsame Eingabe-Einheit. Ein Startwert mit Einheit legt die
   Anzeige fest: `q_V = 600 kJ/m^3` -> kJ/m³ statt bar (gleiche Dimension
   wie Druck - die Größenart folgt nicht aus der Dimension, p = R*T/v bleibt bar). Rundungsrest
   nach Offset-Umrechnung (-1.7e-13 °C) wird als 0 angezeigt (`main._si_to_unit`)
@@ -1228,7 +1384,8 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   - New Plot Window: Mehrere Y-Variablen, Labels, Titel, Optionen
   - Quick Plot X-Y: Schneller einfacher Plot
   - **Interaktive Toolbar**: Zoom, Pan, Home, Save (oben im Plot-Fenster)
-- Help: Function Reference (Syntax, Einheiten, Funktionen inkl. IF, Startwerte, Meldungen), Fluid List
+- Help: Function Reference (Syntax, Einheiten, Funktionen inkl. IF, Startwerte, Meldungen; die Liste der
+  Wärmeübertragungs-Anordnungen aus `heat_transfer.help_lines`), Fluid List
   (aus `thermodynamics.FLUID_ALIASES` und der CoolProp-Fluidliste erzeugt - alle 124 Fluide; dazu
   alle IG:-Spezies aus thermo.inp mit Datenbereich, Quelle und Lizenz)
 - Settings: Anzeige-Einheiten (°C/K, bar/Pa, kJ/J, kW/W) wirken sofort auf die Ergebnisse

@@ -118,6 +118,7 @@ _LABEL_ENTRIES = [
     ('kg', 'kg'),
     ('s', 's'),
     ('W/m^2', 'W/m^2'),
+    ('W/m', 'W/m'),                 # Wärmestrom je Länge (früher ohne Label: kg*m/s^3)
     ('m^2', 'm^2'),
     ('m^3', 'm^3'),
     ('m^3/kg', 'm^3/kg'),
@@ -350,7 +351,31 @@ _RADIATION_ARGS = {
 }
 
 _THERMO_FUNCS = set(_THERMO_OUT)
-_SPECIAL_FUNCS = _THERMO_FUNCS | {'humidair'} | set(_RADIATION_OUT)
+# Wärmeübertragung (heat_transfer.py): Ergebnis dimensionslos; Argumente sind Kennzahlen, Längen, Winkel
+_HEAT_TRANSFER_FUNCS = {'nusselt', 'viewfactor', 'effectiveness', 'correctionfactor'}
+_SPECIAL_FUNCS = _THERMO_FUNCS | {'humidair'} | set(_RADIATION_OUT) | _HEAT_TRANSFER_FUNCS
+
+
+def _heat_transfer_arguments(node) -> List[Tuple[Any, str, str]]:
+    """
+    Argumente eines Nusselt-/ViewFactor-/Effectiveness-Aufrufs: [(Wert-Knoten, Art, Schlüsselwort)]
+    mit der Art aus dem Katalog (number, length, offset, angle). Die Anordnung steht im Blatt als
+    Name, in der Python-Form als Text.
+    """
+    first = node.args[0] if node.args else None
+    if isinstance(first, ast.Name):
+        config = first.id
+    elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+        config = first.value
+    else:
+        return []
+    try:
+        from heat_transfer import argument_kinds
+    except ImportError:
+        return []
+    kinds = argument_kinds(_func_name(node) or '', config)
+    return [(kw.value, kinds[kw.arg.lower()], kw.arg) for kw in node.keywords
+            if kw.arg and kw.arg.lower() in kinds]
 
 # Mathematische Funktionen (Groß-/Kleinschreibung wie im Parser)
 _DIMLESS_ARG_FUNCS = {'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
@@ -820,6 +845,8 @@ def _special_call_dim(node) -> Optional[DimensionInfo]:
     if fl in _RADIATION_OUT:
         label, dim_expr = _RADIATION_OUT[fl]
         return DimensionInfo(label, _q_for(dim_expr))
+    if fl in _HEAT_TRANSFER_FUNCS:
+        return DimensionInfo('', _dimless_q())      # Nußelt-Zahl, Sichtfaktor, Betriebscharakteristik
     return None
 
 
@@ -1271,6 +1298,12 @@ def _function_argument_candidates(side, known, out):
                     targets.append((arg, _dim(_q_for('K'), 1.0, 'K')))
                 else:
                     targets.append((arg, _dim(_q_for('m'), None, 'um')))
+        elif fl in _HEAT_TRANSFER_FUNCS:
+            for value, kind, _ in _heat_transfer_arguments(node):
+                if kind in ('length', 'offset'):
+                    targets.append((value, _dim(_q_for('m'), None, 'm')))
+                elif kind == 'number':
+                    targets.append((value, _dim(_dimless_q())))
         for value, target in targets:
             if isinstance(value, ast.Name):
                 if value.id not in known and value.id != 'pi':
@@ -2447,7 +2480,8 @@ def _angle_analysis(equations: List[str], declared: Dict[str, int]):
     übrigen Summanden sind SI-Werte in rad), unabhängig von der Reihenfolge der Summanden.
 
     Returns:
-        (resolve, Größen-Exponenten, [(Gleichung, Aufruf-Knoten, Form, invers), ...],
+        (resolve, Größen-Exponenten, [(Gleichung, Knoten, Form, invers), ...] - Knoten ist das
+         Winkel-Argument (sin, cos, tan, Winkel-Argumente von Nusselt/ViewFactor) bzw. der Aufruf (asin ...),
          [(Gleichung, [(Summand, Form), ...]), ...])
     """
     from fractions import Fraction
@@ -2543,7 +2577,13 @@ def _angle_analysis(equations: List[str], declared: Dict[str, int]):
                     equal(argument, const(exponent))       # value(x, deg): x ist ein Winkel
                 return const(0) if fname == 'value' else const(exponent)
             if fname in _TRIG_FUNCS and len(args) == 1:
-                calls.append((eq, node, form(args[0], eq), False))
+                calls.append((eq, args[0], form(args[0], eq), False))
+                return const(0)
+            if fname is not None and fname.lower() in _HEAT_TRANSFER_FUNCS:
+                for value, kind, _ in _heat_transfer_arguments(node):
+                    argument = form(value, eq)
+                    if kind == 'angle':             # gamma=gamma: wie sin(gamma) der Zahlenwert in Grad
+                        calls.append((eq, value, argument, False))
                 return const(0)
             if fname in _INVERSE_TRIG_FUNCS and len(args) == 1:
                 result = new_variable()
@@ -2665,7 +2705,8 @@ def angle_function_forms(equations: List[str], declared: Dict[str, int]) -> Dict
     """
     Gleichungen mit Winkelfunktionen einer Winkelgröße in der Schreibweise mit Zahlenwert in Grad
     (die Funktionen rechnen in Grad): sin(phi) -> sin(value(phi, 'deg')), alpha = asin(z) ->
-    quantity(asin(z), 'deg'), wenn alpha eine Winkelgröße ist. {alte Gleichung: neue}.
+    quantity(asin(z), 'deg'), wenn alpha eine Winkelgröße ist; ebenso Winkel-Argumente der
+    Wärmeübertragungs-Funktionen (gamma=gamma -> gamma=value(gamma, 'deg')). {alte Gleichung: neue}.
     declared: Winkel-Exponent der vorgegebenen Größen (mit Einheit; ohne Einheit 0).
     """
     resolve, _, calls, _ = _angle_analysis(equations, declared)
@@ -2674,11 +2715,7 @@ def angle_function_forms(equations: List[str], declared: Dict[str, int]) -> Dict
         exponent = resolve(f)
         if not exponent:
             continue
-        if inverse:
-            edits[eq].append((node.col_offset, node.end_col_offset, 'quantity(', ", 'deg')"))
-        else:
-            arg = node.args[0]
-            edits[eq].append((arg.col_offset, arg.end_col_offset, 'value(', ", 'deg')"))
+        edits[eq].append((node.col_offset, node.end_col_offset, 'quantity(' if inverse else 'value(', ", 'deg')"))
     result = {}
     for eq, items in edits.items():
         data = eq.encode('utf-8')        # ast-Positionen sind Byte-Positionen
@@ -3113,6 +3150,9 @@ def _argument_dimension_warnings(equations: Dict[str, str], all_units: Dict[str,
                 elif fl in _RADIATION_ARGS:
                     for arg, kind in zip(node.args, _RADIATION_ARGS[fl]):
                         checks.append((arg, 'K' if kind == 'T' else 'm', 'T' if kind == 'T' else 'Wellenlänge'))
+                elif fl in _HEAT_TRANSFER_FUNCS:
+                    for value, kind, name in _heat_transfer_arguments(node):
+                        checks.append((value, 'm' if kind in ('length', 'offset') else '', f"{name}="))
                 for arg, expected, label in checks:
                     if isinstance(arg, ast.Constant) or (_func_name(arg) or '') in ('quantity', 'value'):
                         continue

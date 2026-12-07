@@ -115,6 +115,7 @@ STANDARD_UNITS = [
     ('Pa*s', 'Pa*s'),                    # Dynamische Viskosität
     ('m^2/s', 'm^2/s'),                  # Kinematische Viskosität, Temperaturleitfähigkeit
     ('W/m^2', 'W/m^2'),                  # Wärmestromdichte
+    ('W/m', 'W/m'),                      # Wärmestrom je Länge (Rohrleitung, Raum im 2D-Schnitt)
     ('W/m^3', 'W/m^3'),                  # Spektrale Emission Eb (SI), Leistungsdichte
     ('W/(m^2*K)', 'W/(m^2*K)'),          # Wärmeübergangskoeffizient, U-Wert
     ('W/(m*K)', 'W/(m*K)'),              # Wärmeleitfähigkeit
@@ -362,6 +363,10 @@ COMPATIBLE_UNITS = {
     'kW': ['kW', 'W', 'MW', 'hp'],
     'MW': ['MW', 'kW', 'W'],
     'hp': ['hp', 'kW', 'W'],
+
+    # Wärmestrom je Länge (Rohrleitung, Raum im 2D-Schnitt)
+    'W/m': ['W/m', 'kW/m'],
+    'kW/m': ['kW/m', 'W/m'],
 
     # Energie je Länge, Fläche, Volumen (gleiche Dimension wie N, N/m, Pa - andere Größenart)
     'kWh/m': ['kWh/m', 'Wh/m', 'kJ/m', 'MJ/m'],

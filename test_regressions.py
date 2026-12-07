@@ -1986,6 +1986,24 @@ for _unit in ("1/h", "1/min", "rpm", "U/min", "Hz"):
     check(f"Auswahl für {_unit}: 1/s, 1/h, 1/min - nicht rad/s", 'rad/s' not in _gcu(_unit) and '1/s' in _gcu(_unit),
           str(_gcu(_unit)))
 check("Auswahl für rad/s bleibt rad/s, deg/s", _gcu('rad/s') == ['rad/s', 'deg/s'], str(_gcu('rad/s')))
+# Wärmestrom je Länge: W/m und kW/m (früher nur die Einheit selbst bzw. kg*m/s^3)
+from units import UnitValue as _UV
+import math as _math
+check("Auswahl für W/m und kW/m; eine Größe mit der Dimension von W/m erhält dieselbe Auswahl",
+      _gcu('W/m') == ['W/m', 'kW/m'] and _gcu('kW/m') == ['kW/m', 'W/m'] and _gcu('N/s')[1:] == ['W/m', 'kW/m'],
+      f"{_gcu('W/m')} {_gcu('kW/m')} {_gcu('N/s')}")
+check("0.5 kW/m sind 500 W/m (SI-Label W/m); 250 W/m in kW/m sind 0.25",
+      _UV.from_input(0.5, 'kW/m').calc_value == 500.0 and _UV.from_input(0.5, 'kW/m').calc_unit == 'W/m'
+      and abs(_UV.from_si_base(250.0, 'kW/m').original_value - 0.25) < 1e-15,
+      f"{_UV.from_input(0.5, 'kW/m').calc_value} {_UV.from_input(0.5, 'kW/m').calc_unit}")
+for _text, _name, _si in (("H = 3 m\nq = 20 W/m^2\nQ_l = H*q", "Q_l", 60.0),
+                          ("Q = 1 kW\nL = 20 m\nQ = q_l*L", "q_l", 50.0),
+                          ("q_1 = 0.5 kW/m\nL = 8 m\nQ = q_1*L", "Q", 4000.0),
+                          ("lam = 0.04 W/(m*K)\nT_1 = 60 °C\nT_2 = 20 °C\nQ_l = 2*pi*lam*(T_1 - T_2)/ln(2)", "Q_l",
+                           2 * _math.pi * 0.04 * 40 / _math.log(2))):
+    ok, sol, msg = _solve_text(_text)
+    check(f"Rechnung mit Wärmestrom je Länge: {_name} = {_si:.6g} (SI)", ok and abs(sol[_name] - _si) < 1e-9 * _si,
+          f"{msg} {sol}")
 
 # EQUILIBRIUM: mehrzeiliger Kommentar, der in einer Anweisungszeile beginnt bzw. endet
 for _text in ("T = 1000 K\np = 1 bar\nEQUILIBRIUM T=T, p=p\n  IN IG:CH4 = 1 mol, IG:H2O = 2 mol\n"

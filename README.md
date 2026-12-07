@@ -19,6 +19,12 @@ Equation solver for teaching and rapid calculation of thermodynamic state change
   `gibbs(IG:H2O(L), T=25 °C, p=1 bar)`, `molarmass(IG:CH4)`)
 - **Humid Air**: Psychrometric calculations (`h = HumidAir(h, T=25°C, rh=0.5, p_tot=1bar)`)
 - **Blackbody Radiation**: Planck's radiation functions (`Eb`, `Blackbody`, `Wien`, `Stefan_Boltzmann`)
+- **Heat Transfer Functions**: 28 Nusselt correlations, 17 view factors, 12 heat exchanger
+  arrangements (ε-NTU) and 21 correction factors of the log mean temperature difference, chosen
+  from a window with sketches (`Nu_L = Nusselt(plate, Re=Re_L, Pr=Pr)`,
+  `phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)`,
+  `eps = Effectiveness(counterflow, NTU=NTU, C=C_star)`,
+  `F = CorrectionFactor(crossflow_unmixed, NTU=NTU, C=C_star)`)
 - **Robust Solver**: Block decomposition, tearing, bracket search with Brent's method and
   Levenberg-Marquardt for coupled blocks; contradictory and non-unique systems are reported
 - **Parameter Studies**: Simple sweep syntax (`p = 25:5:50 bar`) and value lists for measured data (`T = [20 25 31] °C`)
@@ -69,6 +75,7 @@ pip install -r requirements.txt
 | matplotlib | >= 3.7, < 4 | Diagrams and plots |
 | pint | >= 0.23, < 1 | Unit handling and dimensional analysis |
 | customtkinter | >= 5.2, < 6 | Modern GUI |
+| Pillow | installed with matplotlib | Sketches in the function window |
 | tkinter | - | GUI (included in Python from python.org) |
 
 ### Start the Program (developers)
@@ -83,6 +90,11 @@ python3 main.py
   comment character and is reported - `name#` is a built-in constant). Line numbers beside the
   equations (messages name the line; *View > Line Numbers* or F7 hides them). The button
   *Constants* inserts a constant at the cursor
+- **Functions** (button above the equations or *Edit > Insert Function*): a window with a sketch
+  of every arrangement - Nusselt correlations, view factors, heat exchangers (ε-NTU and the
+  correction factor F of the log mean temperature difference). Selecting a sketch
+  shows the formula, the characteristic length, the range of validity, the arguments and the
+  source; *Insert* (or a double click) writes a comment line and the call into the sheet
 - **Right panel**, tab *Results*: values in alphabetical order (upper and lower case together,
   numbers by value: `T_2` before `T_10`) with a selectable display unit per quantity, status line
   and messages; tab *Residuals*: equations, blocks and residuals, unit warnings (⚠) and hints (ⓘ)
@@ -94,7 +106,7 @@ python3 main.py
   PDF states that the results belong to an earlier version of the sheet
 - **Undo / redo** in the equation sheet with the keys of the system: Ctrl+Z and Ctrl+Y (or
   Ctrl+Shift+Z) on Windows and Linux, Cmd+Z and Cmd+Shift+Z (or Cmd+Y) on macOS
-- **Menus**: File (`.hes`, `.txt`, Export PDF), Edit (Insert Example, Insert Constant), View (font size
+- **Menus**: File (`.hes`, `.txt`, Export PDF), Edit (Insert Example, Insert Constant, Insert Function), View (font size
   6-36 pt, Line Numbers, Light Mode), Solve (F5, Initial Values), Plot (plot windows for parameter
   studies, with zoom/pan/save), Settings (display units), Help (function reference, fluid list with
   all CoolProp and `IG:` species)
@@ -116,6 +128,10 @@ HVAC-Equation-Solver/
 ├── data/nasa/           # thermo.inp, LICENSE.txt, NOTICE.txt (NASA CEA, Apache 2.0)
 ├── humid_air.py         # CoolProp HumidAirProp wrapper
 ├── radiation.py         # Blackbody radiation functions
+├── heat_transfer.py     # Nusselt correlations, view factors, ε-NTU, LMTD correction factors (one catalogue)
+├── function_browser.py  # Window to choose an arrangement from sketches (button Functions)
+├── sketches.py          # Draws the sketches (matplotlib) into data/sketches/, light and dark
+├── data/sketches/       # Sketches as PNG (generated: python3 sketches.py)
 ├── physical_constants.py  # Built-in constants (sigma#, g#, R#, ...) with value and unit
 ├── units.py             # Unit handling and conversion
 ├── unit_constraints.py  # Unit propagation and consistency checking
@@ -131,6 +147,7 @@ HVAC-Equation-Solver/
 ├── test_unit_constraints.py  # Unit propagation / dimension checks
 ├── test_berechnungen.py # Thermodynamics & heat transfer problems vs. reference values
 ├── test_optimierung.py  # Optimization vs. analytic/scipy references
+├── test_waermeuebertragung.py  # Heat transfer functions vs. numerical solutions
 ├── test_gui.py          # GUI tests (the window briefly takes the focus)
 ├── CLAUDE.md            # Technical documentation
 ├── README.md            # This file
@@ -793,6 +810,188 @@ Like everything else, radiation quantities are SI internally: wavelengths in m
 5 m - write `5 µm` (a number as wavelength in a call gives a hint ⓘ).
 Units may also be written directly in the arguments: `Eb(500 °C, 5 µm)`.
 
+### Heat Transfer (`Nusselt`, `ViewFactor`, `Effectiveness`, `CorrectionFactor`)
+
+Four functions in the style of `HumidAir`: the first argument names the arrangement, the others
+are written as `name=value`. The button *Functions* above the equations opens a window with a
+sketch of every arrangement and inserts the call - there is no need to remember the names.
+
+```
+{Water in a pipe: heat transfer coefficient}
+d = 20 mm
+L = 4 m
+Re_d = 3.6e4
+Pr = 4.3
+lambda_w = 0.63 W/(m*K)
+Nu_d = Nusselt(pipe, Re=Re_d, Pr=Pr, d=d, L=L)     {laminar, transition and turbulent}
+alpha = Nu_d*lambda_w/d
+
+{Counterflow heat exchanger, NTU method}
+C_dot_h = 2 kW/K                      {capacity rates C_dot = m_dot·c_p of the hot and the cold stream}
+C_dot_c = 4 kW/K
+UA = 5 kW/K                           {overall conductance U·A}
+T_h_in = 90 °C
+T_c_in = 20 °C
+C_dot_min = min(C_dot_h, C_dot_c)
+C_dot_max = max(C_dot_h, C_dot_c)
+C_star = C_dot_min/C_dot_max
+NTU = UA/C_dot_min
+eps = Effectiveness(counterflow, NTU=NTU, C=C_star)
+Q_dot = eps*C_dot_min*(T_h_in - T_c_in)
+
+{The same streams in cross flow, LMTD method: Q_dot = U·A·ΔT_log·F}
+F = CorrectionFactor(crossflow_unmixed, NTU=NTU, C=C_star)
+
+{Floor and ceiling of a room}
+phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
+```
+
+- The result is dimensionless: the mean Nusselt number, the view factor from surface 1 to
+  surface 2, the effectiveness, the correction factor.
+- **Heat exchangers**: `Effectiveness` and `CorrectionFactor` use the same two quantities,
+  NTU = U·A/Ċ<sub>min</sub> and the argument `C` = Ċ<sub>min</sub>/Ċ<sub>max</sub> (C\*, between 0 and 1).
+  Ċ = ṁ·c<sub>p</sub> is the capacity rate of a stream, Ċ<sub>min</sub> and Ċ<sub>max</sub> the smaller and
+  the larger one of the hot and the cold stream, U·A the overall conductance. NTU method:
+  Q̇ = ε·Ċ<sub>min</sub>·(T<sub>h,in</sub> - T<sub>c,in</sub>). LMTD method: Q̇ = U·A·ΔT<sub>log</sub>·F with
+  ΔT<sub>log</sub> = [(T<sub>h,in</sub> - T<sub>c,out</sub>) - (T<sub>h,out</sub> - T<sub>c,in</sub>)] / ln[(T<sub>h,in</sub> - T<sub>c,out</sub>)/(T<sub>h,out</sub> - T<sub>c,in</sub>)].
+  In the sheet these are ordinary names (`C_dot_min`, `C_dot_max`, `C_star`, `UA`, `Q_dot`); the window and
+  the help show them with the dot and the index as above.
+- **Characteristic length**: every Nusselt correlation belongs to the length shown in the window
+  (e.g. `cylinder_cross`: `L = π/2·D`). `Re` or `Ra` and `alpha = Nu·lambda/L` use the same length.
+- Lengths may have any unit (only their ratios count). Angles as in `sin`/`cos`: a number is in
+  degrees, a quantity with a unit (`30 deg`, `0.5 rad`) is converted.
+- Unknown arguments are solved for like any other unknown: `Re` from `Nu`, `NTU` from `eps`, a
+  distance from the view factor.
+- **Range of validity**: outside the range of a correlation the value is still calculated and a
+  hint ⓘ names the quantity and the range. What cannot be calculated (Re ≤ 0, an angle outside
+  a table, an impossible geometry) is an error.
+- `pipe` and `pipe_q` cover laminar, transitional and turbulent flow in one function (continuous
+  in Re, as in the VDI Heat Atlas); the correlations for layers keep the jumps of the source.
+- **Correction factor F**: F is 1 for counterflow; for the other arrangements the values are the
+  approximation of the VDI Heat Atlas, `F = 1/(1 + a·C*^(d·b)·NTU^b)^c`. This equation is symmetric
+  in the two streams only for d = 0.5. For tube rows and plate heat exchangers (d ≠ 0.5) F depends
+  on which stream carries Ċ<sub>min</sub>, so these arrangements are listed twice
+  (`..._cmin_tubes` / `..._cmin_outside`; `plate_1_2` / `plate_2_1`: the passes of the stream with
+  Ċ<sub>min</sub> come first) - the sketches mark the two streams, and the second arrangement uses the
+  exponent `(1 - d)·b`. For F ≥ 0.75 the approximation is within 2.5 % of the exact solution if
+  `C*` ≥ 0.5 and within 6.5 % if `C*` ≥ 0.2.
+  `CorrectionFactor(effectiveness, eps=..., NTU=..., C=...)` is exact for every arrangement
+  (F = NTU of the counterflow exchanger with the same effectiveness / NTU).
+
+Sources: VDI Heat Atlas (VDI-Wärmeatlas, 11th ed., 2013) for the Nusselt correlations, with
+Churchill/Bernstein (1977), Dittus/Boelter (1930) and Hollands et al. (1976) as alternatives;
+Marek/Nitsche (2007) and Hamilton/Morgan (1952) for the view factors; Mitchell/Braun (2012) for the
+ε-NTU relations. All view factors and ε-NTU relations are checked against independent numerical
+solutions (`test_waermeuebertragung.py`): numerical integration of the radiation exchange, numerical
+solution of the heat exchanger balances. `crossflow_unmixed` is the common approximation (up to
+about 4 % from the exact solution), `crossflow_unmixed_exact` the exact series; `crossflow_2pass`
+and `crossflow_3pass` are approximations from Mitchell/Braun (within 0.008 and 0.005 in ε of the
+exact solution up to NTU = 5 when both streams are unmixed within a pass and mixed between the
+passes). The correction factors F are checked against the exact solution of each arrangement; this
+check also shows for which stream the constants of the unsymmetric arrangements were fitted.
+
+**Nusselt** - Nusselt Correlations
+
+| Arrangement | Arguments | Description | Characteristic length, validity |
+|---|---|---|---|
+| `plate` | Re, Pr | Flat plate in parallel flow | L = plate length; 10 < Re < 1e7, 0.5 < Pr < 2000 |
+| `plate_laminar` | Re, Pr | Flat plate, laminar boundary layer | L = plate length; Re < 1e5, Pr > 0.5 |
+| `plate_turbulent` | Re, Pr | Flat plate, turbulent boundary layer | L = plate length; 5e5 < Re < 1e7, 0.5 < Pr < 2000 |
+| `plate_unheated_start` | Re, Pr, L_0, L | Flat plate with unheated starting length (laminar) | L = total length; Re < 1e5 |
+| `cylinder_cross` | Re, Pr | Cylinder in cross flow | L = π/2·D; 10 < Re < 1e7, 0.6 < Pr < 1000 |
+| `cylinder_inclined` | Re, Pr, phi | Cylinder in inclined flow | L = π/2·D; 10 < Re < 1e7, 0.6 < Pr < 1000, 20° ≤ φ ≤ 90° |
+| `cylinder_churchill_bernstein` | Re, Pr | Cylinder in cross flow (Churchill-Bernstein) | L = D (diameter); Re·Pr ≥ 0.2 |
+| `sphere` | Re, Pr | Sphere in a flow | L = D (diameter); 1 < Re < 1e6, 0.7 < Pr < 600 |
+| `pipe` | Re, Pr, d, L | Pipe flow, constant wall temperature | L = d; Re ≤ 1e6, d/L ≤ 1, 0.6 ≤ Pr ≤ 1000 |
+| `pipe_q` | Re, Pr, d, L | Pipe flow, constant heat flux | L = d; Re ≤ 1e6, d/L ≤ 1, 0.7 ≤ Pr ≤ 1000 |
+| `pipe_developed` | Re, Pr, d, L | Laminar pipe flow, developed, constant wall temperature | L = d; Re < 2300 |
+| `pipe_developed_q` | Re, Pr, d, L | Laminar pipe flow, developed, constant heat flux | L = d; Re < 2300 |
+| `pipe_dittus_boelter` | Re, Pr, n | Turbulent pipe flow (Dittus-Boelter) | L = d; Re ≥ 1e4, 0.6 ≤ Pr ≤ 160, L/d ≥ 10 |
+| `free_vertical_plate` | Ra, Pr | Vertical wall | L = H (height); 0.1 < Ra < 1e12, Pr > 0.001 |
+| `free_vertical_cylinder` | Ra, Pr, H, D | Vertical cylinder | L = H (height); 0.1 < Ra < 1e12, Pr > 0.001 |
+| `free_inclined_down` | Ra, Pr, gamma | Inclined wall, heated side facing down | L = length along the slope; 0.1 < Ra < 1e12, Pr > 0.001 |
+| `free_inclined_up` | Ra, gamma | Inclined wall, heated side facing up | L = length along the slope; Ra > Ra<sub>c</sub> |
+| `free_horizontal_up` | Ra, Pr | Horizontal plate, heated side facing up | L = A/U; Pr > 0 |
+| `free_horizontal_down` | Ra, Pr | Horizontal plate, heated side facing down | L = A/U; 1e3 < Ra·f<sub>1</sub>(Pr) < 1e10, Pr > 0.001 |
+| `free_horizontal_cylinder` | Ra, Pr | Horizontal cylinder | L = π/2·D; Pr > 0 |
+| `free_sphere` | Ra, Pr | Sphere | L = D (diameter) |
+| `free_cube` | Ra, Pr | Cube | L = A/D, D = √(4·A<sub>proj</sub>/π) |
+| `layer_horizontal` | Ra | Horizontal layer, heated from below | L = s |
+| `layer_inclined` | Ra, Pr, gamma | Inclined layer, heated from below | L = s; Ra > 1.5e5, 0° ≤ γ ≤ 90° |
+| `layer_inclined_hollands` | Ra, beta | Inclined air layer (Hollands) | L = s; air, 0° ≤ β ≤ 75°, H/s > 12 |
+| `layer_vertical` | Ra, Pr, h, s | Vertical layer | L = s; 1e4 < Ra < 1e9, 1 < h/s < 80 |
+| `mixed_aiding` | Nu_forced, Nu_free | Mixed convection, aiding flow | 0.1 ≤ Pr ≤ 100 |
+| `mixed_opposing` | Nu_forced, Nu_free | Mixed convection, opposing flow | 0.1 ≤ Pr ≤ 100, Nu<sub>free</sub>/Nu<sub>forced</sub> < 0.8 |
+
+**ViewFactor** - View Factors
+
+| Arrangement | Arguments | Description | Note, validity |
+|---|---|---|---|
+| `plates_parallel` | B, H | Long parallel plates of equal width |  |
+| `plates_parallel_symmetric` | B_1, B_2, H | Long parallel plates of different width |  |
+| `plates_perpendicular` | B, H | Long perpendicular plates with a common edge |  |
+| `plates_inclined` | alpha | Long plates of equal width with a common edge | 0° < α ≤ 180° |
+| `triangle` | w_1, w_2, w_3 | Long enclosure of three plates |  |
+| `cylinders_concentric` | R_1, R_2 | Long concentric cylinders | R<sub>2</sub> ≤ R<sub>1</sub> |
+| `cylinders_parallel` | R_1, R_2, L | Long parallel cylinders |  |
+| `plate_cylinder` | R, A, B, H | Long cylinder and parallel plate | H > R, B > A |
+| `plate_cylinder_row` | D, L | Row of long cylinders and large plate | D ≤ L |
+| `disks_coaxial` | R_1, R_2, L | Coaxial parallel disks |  |
+| `rectangles_parallel` | x, y, L | Parallel rectangles of equal size |  |
+| `rectangles_perpendicular` | x, y, z | Perpendicular rectangles with a common edge |  |
+| `spheres_concentric` | R_1, R_2 | Concentric spheres | R<sub>2</sub> ≤ R<sub>1</sub> |
+| `sphere_disk` | R, L | Sphere and coaxial disk | sphere radius < L |
+| `sphere_rectangle` | x, y, z | Small sphere and rectangle |  |
+| `element_rectangle_parallel` | a, b, c | Plane element and parallel rectangle |  |
+| `element_rectangle_perpendicular` | a, b, c | Plane element and perpendicular rectangle |  |
+
+**Effectiveness** - Heat Exchangers (ε-NTU)
+
+Definitions for all arrangements: NTU = U·A/Ċ<sub>min</sub>, C\* = Ċ<sub>min</sub>/Ċ<sub>max</sub>
+
+| Arrangement | Arguments | Description | Validity |
+|---|---|---|---|
+| `counterflow` | NTU, C | Counterflow |  |
+| `parallelflow` | NTU, C | Parallel flow |  |
+| `single_stream` | NTU | One stream at constant temperature (C\* = 0) |  |
+| `crossflow_unmixed` | NTU, C | Cross flow, both streams unmixed |  |
+| `crossflow_unmixed_exact` | NTU, C | Cross flow, both streams unmixed (exact) | NTU ≤ 1000 |
+| `crossflow_cmax_mixed` | NTU, C | Cross flow, Ċ<sub>max</sub> mixed, Ċ<sub>min</sub> unmixed |  |
+| `crossflow_cmin_mixed` | NTU, C | Cross flow, Ċ<sub>min</sub> mixed, Ċ<sub>max</sub> unmixed |  |
+| `crossflow_mixed` | NTU, C | Cross flow, both streams mixed |  |
+| `crossflow_2pass` | NTU, C | Cross-counterflow, two passes |  |
+| `crossflow_3pass` | NTU, C | Cross-counterflow, three passes |  |
+| `shell_tube` | NTU, C | Shell and tube, one shell pass |  |
+| `shell_tube_n` | NTU, C, n | Shell and tube, n shell passes |  |
+
+**CorrectionFactor** - LMTD Correction Factor F
+
+Definitions for all arrangements: NTU = U·A/Ċ<sub>min</sub>, C\* = Ċ<sub>min</sub>/Ċ<sub>max</sub>
+
+| Arrangement | Arguments | Description | Validity |
+|---|---|---|---|
+| `counterflow` | NTU, C | Counterflow |  |
+| `parallelflow` | NTU, C | Parallel flow |  |
+| `shell_tube` | NTU, C | Shell and tube, one shell pass, two tube passes |  |
+| `shell_tube_4` | NTU, C | Shell and tube, one shell pass, four tube passes |  |
+| `crossflow_unmixed` | NTU, C | Cross flow, both streams unmixed |  |
+| `crossflow_npass` | NTU, C, n | Cross-counterflow, n tube rows, n passes | n ≥ 4 |
+| `crossflow_2rows_cmin_tubes` | NTU, C | Cross flow, two tube rows, one pass, Ċ<sub>min</sub> in the tubes |  |
+| `crossflow_3rows_cmin_tubes` | NTU, C | Cross flow, three tube rows, one pass, Ċ<sub>min</sub> in the tubes |  |
+| `crossflow_2rows_2pass_cmin_tubes` | NTU, C | Cross-counterflow, two tube rows, two passes, Ċ<sub>min</sub> in the tubes |  |
+| `crossflow_3rows_3pass_cmin_tubes` | NTU, C | Cross-counterflow, three tube rows, three passes, Ċ<sub>min</sub> in the tubes |  |
+| `crossflow_2rows_cmin_outside` | NTU, C | Cross flow, two tube rows, one pass, Ċ<sub>min</sub> outside the tubes |  |
+| `crossflow_3rows_cmin_outside` | NTU, C | Cross flow, three tube rows, one pass, Ċ<sub>min</sub> outside the tubes |  |
+| `crossflow_2rows_2pass_cmin_outside` | NTU, C | Cross-counterflow, two tube rows, two passes, Ċ<sub>min</sub> outside the tubes |  |
+| `crossflow_3rows_3pass_cmin_outside` | NTU, C | Cross-counterflow, three tube rows, three passes, Ċ<sub>min</sub> outside the tubes |  |
+| `plate_1_2` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 1 pass, Ċ<sub>max</sub> in 2 passes |  |
+| `plate_1_3` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 1 pass, Ċ<sub>max</sub> in 3 passes |  |
+| `plate_1_4` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 1 pass, Ċ<sub>max</sub> in 4 passes |  |
+| `plate_2_1` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 2 passes, Ċ<sub>max</sub> in 1 pass |  |
+| `plate_3_1` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 3 passes, Ċ<sub>max</sub> in 1 pass |  |
+| `plate_4_1` | NTU, C | Plate heat exchanger, Ċ<sub>min</sub> in 4 passes, Ċ<sub>max</sub> in 1 pass |  |
+| `effectiveness` | eps, NTU, C | Any arrangement: F from the effectiveness (exact) |  |
+
 ## Error Analysis
 
 Errors are analysed generically, never by recognising particular equations (messages are in
@@ -889,6 +1088,7 @@ uses; words such as `Tag`, `Std`, `Pers` are unknown units (`120 l/Tag` is an er
 | Frequency, rotational speed | Hz, 1/s, 1/h, rpm, U/min, rps (revolutions, u = π·D·n) |
 | Angle, angular velocity | deg, rad, rad/s, deg/h (SI rad internally) |
 | Heat flux, power density | W/m², W/m³ |
+| Heat flow per length (pipe, 2-D section) | W/m, kW/m |
 | Heat transfer coefficient, U-value / UA-value | W/(m²·K), W/m²K / W/K |
 | Thermal conductivity | W/(m·K), W/mK |
 | Thermal resistance | m²K/W |
@@ -926,6 +1126,7 @@ python3 test_regressions.py       # parser, solver, unit system
 python3 test_unit_constraints.py  # unit propagation and dimension checks
 python3 test_berechnungen.py      # 82 problems, with and without units
 python3 test_optimierung.py       # MINIMIZE/MAXIMIZE against analytic/scipy references
+python3 test_waermeuebertragung.py  # Nusselt, ViewFactor, Effectiveness, CorrectionFactor vs. numerical solutions
 python3 test_gui.py               # headless GUI (briefly takes focus - don't type)
 ```
 
@@ -937,7 +1138,8 @@ and heat-transfer problems both with and without units and compares them with
 independently computed reference values (CoolProp, analytical solutions, literature values
 for heating values and fuel cell voltages).
 The computing modules also have a self-test: `python3 <module>.py` (parser, solver, optimizer, units,
-unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, pdf_export).
+unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, heat_transfer,
+pdf_export). `python3 sketches.py` draws the sketches of the function window again.
 
 ## License
 

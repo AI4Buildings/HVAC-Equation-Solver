@@ -63,6 +63,12 @@ HUMID_AIR_FUNCTIONS = {
     'humidair'
 }
 
+# Wärmeübertragung (heat_transfer.py): Nusselt, ViewFactor, Effectiveness, CorrectionFactor - wie HumidAir
+# mit einem Namen als erstem Argument (der Anordnung) und Schlüsselwörtern
+HEAT_TRANSFER_FUNCTIONS = {
+    'nusselt', 'viewfactor', 'effectiveness', 'correctionfactor'
+}
+
 # Chemisches Gleichgewicht: die Anweisung EQUILIBRIUM erzeugt je Austrittsstoff einen Aufruf
 # equilibrium(Stoff, Eintrittsstoffe, Austrittsstoffe, T, p, Mengen...) (equilibrium.py)
 EQUILIBRIUM_FUNCTIONS = {'equilibrium'}
@@ -110,7 +116,8 @@ def _function_patterns():
             re.compile(r'\b' + KEYWORD_PREFIX + r'(' + '|'.join(_MANGLED_KEYWORDS) + '|' + alternatives + r')\b'))
         # erstes Argument eines Stoffwert-/HumidAir-Aufrufs: Stoff- bzw. Eigenschaftsname, keine
         # Größe (HumidAir(cp, T=...) - cp ist dort die gesuchte Eigenschaft)
-        special = '|'.join(sorted(THERMO_FUNCTIONS | HUMID_AIR_FUNCTIONS, key=len, reverse=True))
+        special = '|'.join(sorted(THERMO_FUNCTIONS | HUMID_AIR_FUNCTIONS | HEAT_TRANSFER_FUNCTIONS,
+                                  key=len, reverse=True))
         _function_name_patterns.append(
             re.compile(r'\b((?:' + special + r')\s*\(\s*)' + KEYWORD_PREFIX + r'(?=\w)', re.IGNORECASE))
     return _function_name_patterns
@@ -667,6 +674,60 @@ def _convert_positional_call(func_name: str, args_str: str, keep_case: bool = Tr
     return f"{_call_name(func_name)}({', '.join(args)})"
 
 
+def _convert_heat_transfer_call(func_name: str, args_str: str, keep_case: bool = True) -> str:
+    """
+    Nusselt(plate, Re=Re_L, Pr=0.7) -> Nusselt('plate', Re=Re_L, Pr=0.7). Einheiten in den
+    Argumenten je nach Art des Arguments (heat_transfer.argument_kinds): Längen nach SI
+    (d=20 mm -> 0.02), Winkel als Zahl in Grad wie bei sin/cos (gamma=0.5 rad -> 28.65),
+    Kennzahlen dimensionslos (C=50 % -> 0.5).
+    """
+    args = _split_call_args(args_str)
+    if not args:
+        return f"{_call_name(func_name)}({args_str})"
+    first = args[0]
+    if not first.startswith(("'", '"')):
+        first = "'" + first + "'"
+    try:
+        from heat_transfer import argument_kinds
+        kinds = argument_kinds(func_name, first.strip("'\""))
+    except ImportError:
+        kinds = {}
+    rest = [_convert_heat_transfer_argument(arg, kinds) for arg in args[1:]]
+    return f"{_call_name(func_name)}({', '.join([first] + rest)})"
+
+
+def _convert_heat_transfer_argument(arg: str, kinds: Dict[str, str]) -> str:
+    """Ein Argument Schlüssel=Wert: 'Zahl Einheit' wird zur Zahl, die die Funktion erwartet."""
+    if '=' not in arg or not UNITS_AVAILABLE:
+        return arg
+    key, value = (part.strip() for part in arg.split('=', 1))
+    if re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', value):
+        return arg                              # Größe: unverändert
+    try:
+        magnitude, unit_str = parse_value_with_unit(value)
+    except ValueError:
+        return arg                              # Ausdruck: unverändert
+    if not unit_str:
+        return arg
+    unit_value = unit_value_strict(magnitude, unit_str, arg)
+    kind = kinds.get(key.lower())
+    from units import angle_exponent
+    is_angle = angle_exponent(unit_str) != 0
+    if kind == 'angle':
+        if not is_angle:
+            raise UnknownUnitError(f"Einheit '{unit_str}' passt nicht (erwartet: Winkel in deg oder rad) "
+                                   f"in: {arg}")
+        check_unit_dimension(unit_value, 'dimensionless', arg)
+        return f"{key}={unit_number(unit_value.si_value, 'deg')!r}"
+    if kind in ('length', 'offset'):
+        check_unit_dimension(unit_value, 'm', arg)
+    elif kind == 'number':
+        if is_angle:
+            raise UnknownUnitError(f"Einheit '{unit_str}' passt nicht (erwartet: Zahl ohne Einheit) in: {arg}")
+        check_unit_dimension(unit_value, 'dimensionless', arg)
+    return f"{key}={unit_value.si_value!r}"
+
+
 _NUMBER_LITERAL = re.compile(r'\s*[+]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*')
 
 
@@ -759,6 +820,10 @@ def tokenize_equation(equation: str) -> str:
     # Konvertiere FeuchteLuft-Funktionsaufrufe
     equation = _replace_calls_balanced(equation, HUMID_AIR_FUNCTIONS, keep_case=True)
 
+    # Wärmeübertragung: Nusselt(plate, Re=..., Pr=...), ViewFactor(...), Effectiveness(...)
+    equation = _replace_calls_balanced(equation, HEAT_TRANSFER_FUNCTIONS, keep_case=True,
+                                       converter=_convert_heat_transfer_call)
+
     # Strahlungsfunktionen: Einheiten in Positionsargumenten (Eb(500°C, 5µm))
     equation = _replace_calls_balanced(equation, RADIATION_FUNCTIONS, keep_case=True,
                                        converter=_convert_positional_call)
@@ -778,7 +843,7 @@ def _reduce_special_calls_to_tokens(equation: str) -> str:
 
     Beispiel: "enthalpy(water, T=temperature(water, p=p1, s=s1), p=p2)" -> " p1 s1 p2 "
     """
-    special_funcs = {f.lower() for f in (THERMO_FUNCTIONS | HUMID_AIR_FUNCTIONS)}
+    special_funcs = {f.lower() for f in (THERMO_FUNCTIONS | HUMID_AIR_FUNCTIONS | HEAT_TRANSFER_FUNCTIONS)}
 
     for _ in range(100):  # Sicherheitslimit gegen Endlosschleifen
         # Suche einen INNERSTEN Aufruf (Argumente ohne weitere Spezial-Aufrufe)
@@ -825,7 +890,7 @@ def extract_variables(equation: str) -> Set[str]:
         # Entferne nur func(...) Aufrufe, nicht alleinstehende func
         temp_eq = re.sub(rf'\b{func}\s*\(', '(', temp_eq, flags=re.IGNORECASE)
 
-    for func in HUMID_AIR_FUNCTIONS | EQUILIBRIUM_FUNCTIONS:
+    for func in HUMID_AIR_FUNCTIONS | EQUILIBRIUM_FUNCTIONS | HEAT_TRANSFER_FUNCTIONS:
         # Entferne nur func(...) Aufrufe, nicht alleinstehende func
         temp_eq = re.sub(rf'\b{func}\s*\(', '(', temp_eq, flags=re.IGNORECASE)
 
@@ -968,6 +1033,8 @@ CALLABLE_NAMES = (
     | {'HumidAir', 'humidair'} | EQUILIBRIUM_FUNCTIONS
     | {'Eb', 'eb', 'Blackbody', 'blackbody', 'Blackbody_cumulative', 'blackbody_cumulative',
        'Wien', 'wien', 'Stefan_Boltzmann', 'stefan_boltzmann'}
+    | {'Nusselt', 'nusselt', 'ViewFactor', 'viewfactor', 'Effectiveness', 'effectiveness',
+       'CorrectionFactor', 'correctionfactor'}
 )
 
 
@@ -1115,6 +1182,18 @@ def _check_call_signature(node, func_name: str, text: str, offset: int) -> None:
         if n_args < 6 or len(texts) != 3 or keywords:
             raise EquationSyntaxError(
                 f"equilibrium() wird aus der Anweisung EQUILIBRIUM erzeugt ({_EQUILIBRIUM_SYNTAX}), {where}")
+        return
+
+    if lower in HEAT_TRANSFER_FUNCTIONS:
+        from heat_transfer import call_error as heat_transfer_error, family_name
+        family = family_name(lower)
+        if n_args != 1 or first_text is None or any(k is None for k in keywords):
+            raise EquationSyntaxError(
+                f"{family}(Anordnung, Name=Wert, ...) braucht als erstes Argument den Namen der Anordnung "
+                f"und danach Schlüsselwörter - Auswahl mit Skizzen: Functions ▾ über dem Gleichungsblatt, {where}")
+        error = heat_transfer_error(lower, first_text, keywords)
+        if error:
+            raise EquationSyntaxError(f"{error}, {where}")
         return
 
     if lower == 'humidair':

@@ -27,6 +27,8 @@ from parser import (parse_equations, validate_system, display_name, unmangle, re
                     parse_optimization, start_value_units, parse_reference_states, remove_comments,
                     wavelength_literals, declared_angle_exponents, is_constant_name, mangle_keywords)
 import physical_constants
+import heat_transfer
+from function_browser import FunctionBrowser, insert_segments
 from version import __version__
 from solver import solve_system, solve_parametric, SolveAnalysis
 import solver as solver_module
@@ -495,6 +497,50 @@ Examples:
   f = Blackbody(1273.15, 0.4 µm, 0.7 µm)   {visible, 1000°C}
   E_total = Stefan_Boltzmann(373.15)   {total emission at 100°C}
 
+HEAT TRANSFER FUNCTIONS:
+------------------------
+Nusselt correlations, view factors, heat exchangers (ε-NTU) and
+the correction factor F of the log mean temperature difference.
+Choose with sketches: button Functions above the equations. The
+window shows formula, characteristic length, range of validity
+and source and inserts the call.
+
+  Nu_L = Nusselt(plate, Re=2e5, Pr=0.71)
+  Nu_d = Nusselt(pipe, Re=5e4, Pr=6.1, d=20 mm, L=3 m)
+  phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
+  eps = Effectiveness(counterflow, NTU=2.5, C=0.5)
+  F = CorrectionFactor(crossflow_unmixed, NTU=2.5, C=0.5)
+
+First argument: the arrangement, then name=value. The result is
+dimensionless: mean Nusselt number, view factor from surface 1
+to surface 2, effectiveness eps, correction factor F.
+@HEAT_EXCHANGERS@
+In the sheet these are ordinary names, for instance C_dot_min,
+C_dot_max, C_star, UA, Q_dot, T_h_in (Examples, example 9).
+F is 1 for counterflow. For the other arrangements it is the
+approximation of the VDI Heat Atlas (within 2.5 % for C* >= 0.5
+and F >= 0.75). Tube rows and plate exchangers are listed twice:
+there F depends on which stream has the smaller capacity rate (in
+the tubes or outside - see the sketches). Exact for every
+arrangement:
+  F = CorrectionFactor(effectiveness, eps=0.6, NTU=1.5, C=0.8)
+Lengths in any unit - only their ratios count. Angles like in
+sin/cos: a number is in degrees, quantities with a unit (30 deg,
+0.5 rad) are converted.
+The Nusselt number belongs to the characteristic length named in
+the window (cylinder_cross: L = pi/2*D) - Re or Ra and the heat
+transfer coefficient alpha = Nu*lambda/L use the same length.
+Unknown arguments are solved for: Re from Nu, NTU from eps, a
+distance from the view factor.
+Outside the range of validity the value is still calculated; a
+hint names the quantity and the range. Not computable (Re <= 0,
+angle outside a table, impossible geometry) is an error.
+Sources: VDI Heat Atlas (2013), Marek/Nitsche (2007), Mitchell/
+Braun (2012). View factors, ε-NTU relations and correction
+factors are checked against numerical solutions.
+
+@HEAT_TRANSFER@
+
 VARIABLE NAMES:
 ---------------
 Letters, digits and _ (not starting with a digit), case-sensitive.
@@ -637,6 +683,38 @@ Optimierung: Minimum/Maximum von ... = optimisation result;
 clickable and open the details in the Residuals tab.
 """
 FUNCTION_HELP_TEXT = FUNCTION_HELP_TEXT.replace("@CONSTANTS@", "\n".join(physical_constants.table_lines(70)))
+# Wärmeübertrager: Formelzeichen wie im Skriptum. Im Hilfe-Fenster stehen sie mit Punkt und Index
+# (heat_transfer.typeset in show_function_help); FUNCTION_HELP_TEXT enthält sie in der Schreibweise des Blatts.
+HEAT_EXCHANGER_HELP = """Heat exchangers - both functions use the same NTU and C:
+  C_dot = m_dot·c_p   (capacity rate of a stream)
+  C_dot_min, C_dot_max   (the smaller and the larger one)
+  C* = C_dot_min/C_dot_max   (argument C, between 0 and 1)
+  NTU = U·A/C_dot_min   (U·A: overall conductance)
+  NTU method:  Q_dot = ε·C_dot_min·(T_h,in - T_c,in)
+  LMTD method:  Q_dot = U·A·ΔT_log·F  with
+  ΔT_log = [(T_h,in - T_c,out) - (T_h,out - T_c,in)]
+           / ln[(T_h,in - T_c,out)/(T_h,out - T_c,in)]"""
+_HELP_TEMPLATE = FUNCTION_HELP_TEXT                 # mit den Platzhaltern der beiden Abschnitte unten
+FUNCTION_HELP_TEXT = FUNCTION_HELP_TEXT.replace("@HEAT_EXCHANGERS@", HEAT_EXCHANGER_HELP)
+FUNCTION_HELP_TEXT = FUNCTION_HELP_TEXT.replace("@HEAT_TRANSFER@", "\n".join(heat_transfer.help_lines(70)))
+
+
+def function_help_segments():
+    """
+    Der Hilfetext als Stücke (Text, tiefgestellt): wie FUNCTION_HELP_TEXT, aber die Erklärung der
+    Wärmeübertrager und die Titel der Anordnungen mit gesetzten Formelzeichen (Ċ mit Punkt, min als Index).
+    Beispiele und Schlüsselwörter bleiben, wie man sie tippt.
+    """
+    def lines(rows):
+        result = []
+        for index, row in enumerate(rows):
+            result += list(row) + ([("\n", False)] if index + 1 < len(rows) else [])
+        return result
+
+    before, rest = _HELP_TEMPLATE.split("@HEAT_EXCHANGERS@")
+    between, after = rest.split("@HEAT_TRANSFER@")
+    return ([(before, False)] + lines([heat_transfer.typeset(row) for row in HEAT_EXCHANGER_HELP.splitlines()])
+            + [(between, False)] + lines(heat_transfer.help_segments(70)) + [(after, False)])
 
 
 def pretty_unit(unit: str) -> str:
@@ -1035,6 +1113,22 @@ class EquationSolverApp(ctk.CTk):
         )
         self.constants_btn.pack(side="left", padx=(14, 0))
 
+        # Wärmeübertragung (Nusselt, ViewFactor, Effectiveness, CorrectionFactor): Auswahlfenster mit Skizzen
+        self.functions_btn = ctk.CTkButton(
+            header,
+            text="Functions ▾",
+            command=self._show_functions_menu,
+            width=104,
+            height=24,
+            fg_color=COLORS["bg_dark"],
+            hover_color=COLORS["border"],
+            border_width=1,
+            border_color=COLORS["border"],
+            text_color=COLORS["text"],
+            font=ctk.CTkFont(size=11)
+        )
+        self.functions_btn.pack(side="left", padx=(8, 0))
+
         # Syntax-Hinweis
         syntax_hint = ctk.CTkLabel(
             header,
@@ -1235,6 +1329,56 @@ class EquationSolverApp(ctk.CTk):
         constant = physical_constants.CONSTANTS[name]
         self.status_label.configure(
             text=f"{physical_constants.sheet_name(name)} = {constant.value:.10g} {pretty_unit(constant.unit)}")
+
+    # === Funktionen der Wärmeübertragung ===
+
+    def _functions_menu(self, parent) -> tk.Menu:
+        """Menü der Funktionsfamilien - jede öffnet das Auswahlfenster mit den Skizzen."""
+        menu = tk.Menu(parent, tearoff=0)
+        for family in heat_transfer.FAMILIES:
+            menu.add_command(label=f"{heat_transfer.FAMILY_TITLES[family]}...",
+                             command=lambda family=family: self.show_function_browser(family))
+        return menu
+
+    def _show_functions_menu(self):
+        """Klappt die Auswahl unter der Schaltfläche Functions auf."""
+        menu = self._functions_menu(self)
+        button = self.functions_btn
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def show_function_browser(self, family: str = heat_transfer.NUSSELT):
+        """Öffnet das Auswahlfenster (bzw. holt das offene nach vorn) mit der gewählten Familie."""
+        browser = getattr(self, "function_browser", None)
+        if browser is not None and browser.winfo_exists():
+            browser.show(family)
+        else:
+            browser = self.function_browser = FunctionBrowser(self, COLORS, self.insert_function_text, family)
+        return browser
+
+    def insert_function_text(self, text: str):
+        """
+        Fügt Kommentarzeile und Aufruf als eigene Zeilen an der Schreibmarke ein (ein Undo-Schritt):
+        in einer leeren Zeile an ihrer Stelle, sonst unter der Zeile der Schreibmarke.
+        """
+        textbox = self.equations_text._textbox
+        textbox.configure(autoseparators=False)
+        try:
+            textbox.edit_separator()
+            if textbox.get("insert linestart", "insert lineend").strip():
+                textbox.mark_set("insert", "insert lineend")
+                textbox.insert("insert", "\n" + text)
+            else:
+                textbox.delete("insert linestart", "insert lineend")
+                textbox.insert("insert", text)
+            textbox.edit_separator()
+        finally:
+            textbox.configure(autoseparators=True)
+        self.equations_text.see("insert")
+        self.equations_text.focus_set()
+        self.status_label.configure(text=text.splitlines()[-1])
 
     def _create_solution_panel(self, parent):
         """Erstellt das Solution Panel mit TabView."""
@@ -1857,6 +2001,7 @@ class EquationSolverApp(ctk.CTk):
         edit_menu.add_command(label="Clear All", command=self.clear_all)
         edit_menu.add_command(label="Insert Example", command=self._insert_example)
         edit_menu.add_cascade(label="Insert Constant", menu=self._constants_menu(edit_menu))
+        edit_menu.add_cascade(label="Insert Function", menu=self._functions_menu(edit_menu))
 
         # View Menü
         view_menu = tk.Menu(menubar, tearoff=0)
@@ -2560,7 +2705,8 @@ class EquationSolverApp(ctk.CTk):
                 analysis.hints = (temperature_hints + sweep_name_hints
                                   + self._single_phase_quality_hints(original_equations, solution)
                                   + self._supercooled_hints(original_equations, solution)
-                                  + self._equilibrium_range_hints(original_equations, solution))
+                                  + self._equilibrium_range_hints(original_equations, solution)
+                                  + self._heat_transfer_range_hints(original_equations, solution))
             if DIAGNOSTICS_AVAILABLE and not sweep_vars:
                 try:
                     diagnosis_errors, hints = diagnose(
@@ -2570,7 +2716,8 @@ class EquationSolverApp(ctk.CTk):
                         analysis.hints = (temperature_hints + hints
                                           + self._single_phase_quality_hints(original_equations, solution)
                                           + self._supercooled_hints(original_equations, solution)
-                                          + self._equilibrium_range_hints(original_equations, solution))
+                                          + self._equilibrium_range_hints(original_equations, solution)
+                                          + self._heat_transfer_range_hints(original_equations, solution))
                 except Exception:
                     diagnosis_errors = []
 
@@ -2716,6 +2863,74 @@ class EquationSolverApp(ctk.CTk):
                 where = f" (Punkt {point + 1} der Parameterstudie)" if n_points > 1 else ""
                 hints.append(f"'{unmangle(original or parsed)}': quality(...) = -1{where} - der Zustand liegt "
                              f"nicht im Nassdampfgebiet (unterkühlt, überhitzt oder überkritisch)")
+        return hints
+
+    @staticmethod
+    def _heat_transfer_range_hints(original_equations, solution) -> List[str]:
+        """
+        Nusselt/ViewFactor/Effectiveness außerhalb des Gültigkeitsbereichs der Korrelation: der Wert
+        wird gerechnet (extrapoliert), ein Hinweis nennt Größe, Wert und Bereich. Jeder Aufruf wird
+        mit der Lösung ausgewertet, in einer Parameterstudie an allen Punkten.
+        """
+        if not solution:
+            return []
+        try:
+            from parser import _iter_call_spans, HEAT_TRANSFER_FUNCTIONS
+            from solver import _get_eval_context
+            context = _get_eval_context()
+        except Exception:
+            return []
+        n_points = max((value.size for value in solution.values()
+                        if isinstance(value, np.ndarray) and value.ndim == 1), default=1)
+        found = {}      # (Gleichung, Funktion, Anordnung, Größe) -> [Bereich, erster Wert, erster Punkt, Anzahl Punkte]
+        current = [None, 0]
+
+        def recorder(family):
+            def call(config, **kwargs):
+                try:
+                    violations = heat_transfer.range_violations(family, config, **kwargs)
+                except Exception:
+                    violations = []
+                for label, value, valid in violations:
+                    key = (current[0], family, str(config).lower(), label)
+                    entry = found.setdefault(key, [valid, value, current[1], set()])
+                    entry[3].add(current[1])
+                return heat_transfer.HEAT_TRANSFER_FUNCTIONS[family](config, **kwargs)
+            return call
+
+        recording = dict(context)
+        for name in heat_transfer.HEAT_TRANSFER_FUNCTIONS:
+            recording[name] = recorder(heat_transfer.family_name(name))
+        for parsed, original in original_equations.items():
+            spans = list(_iter_call_spans(parsed, HEAT_TRANSFER_FUNCTIONS))
+            if not spans:
+                continue
+            current[0] = unmangle(original or parsed)
+            # nur die äußeren Aufrufe auswerten - innere (Nu_free=Nusselt(...)) laufen dabei mit
+            outer = [span for span in spans
+                     if not any(other[0] < span[0] and span[2] < other[2] for other in spans)]
+            for point in range(n_points):
+                current[1] = point
+                values = {}
+                for name, value in solution.items():
+                    try:
+                        values[name] = (float(value[point]) if isinstance(value, np.ndarray) and value.ndim == 1
+                                        and value.size == n_points else float(value))
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                for start, _, close, _ in outer:
+                    try:
+                        eval(parsed[start:close + 1], {"__builtins__": {}}, {**recording, **values})
+                    except Exception:
+                        continue
+        hints = []
+        for (equation, family, config, label), (valid, value, point, points) in found.items():
+            where = ""
+            if n_points > 1:
+                where = (f" an {len(points)} von {n_points} Punkten der Parameterstudie (zuerst Punkt {point + 1})"
+                         if len(points) > 1 else f" (Punkt {point + 1} der Parameterstudie)")
+            hints.append(f"'{equation}': {family}({config}) außerhalb des Gültigkeitsbereichs der Korrelation - "
+                         f"{label} = {value:.4g}, gültig: {valid}{where}. Der Wert ist extrapoliert")
         return hints
 
     @staticmethod
@@ -3898,8 +4113,9 @@ class EquationSolverApp(ctk.CTk):
         text = ctk.CTkTextbox(dialog, font=ctk.CTkFont(family="Courier", size=11))
         text.pack(fill="both", expand=True, padx=10, pady=10)
 
-        text.insert("1.0", FUNCTION_HELP_TEXT)
+        insert_segments(text, function_help_segments(), size=11)
         text.configure(state="disabled")
+        return dialog
 
     def show_fluid_help(self):
         """Zeigt Fluid-Liste."""
@@ -4024,6 +4240,28 @@ EQUILIBRIUM T=750 °C, p=p_ref
   IN  IG:CH4 = n_CH4_R, IG:H2O = n_H2O_R
   OUT IG:CH4 = n_CH4_eq, IG:H2O = n_H2O_eq, IG:CO = n_CO_eq, IG:CO2 = n_CO2_eq, IG:H2 = n_H2_eq
 X_CH4 = 1 - n_CH4_eq/n_CH4_R   {methane conversion}
+
+{--- Example 9: Heat transfer functions (button Functions above) ---}
+{Pipe of example 5 with the correlation of the VDI Heat Atlas: all flow regimes, entrance effect}
+L_pipe = 4 m
+Nu_pipe = Nusselt(pipe, Re=Re, Pr=Pr_w, d=d_i, L=L_pipe)
+alpha_pipe = Nu_pipe*lambda_w/d_i
+{Counterflow heat exchanger, NTU method: effectiveness and heat flow}
+C_dot_h = 2 kW/K             {capacity rates C_dot = m_dot*c_p of the hot and the cold stream}
+C_dot_c = 4 kW/K
+UA = 5 kW/K                  {overall conductance U*A}
+T_h_in = 90 °C
+T_c_in = 20 °C
+C_dot_min = min(C_dot_h, C_dot_c)
+C_dot_max = max(C_dot_h, C_dot_c)
+C_star = C_dot_min/C_dot_max
+NTU = UA/C_dot_min
+eps_hx = Effectiveness(counterflow, NTU=NTU, C=C_star)
+Q_dot_hx = eps_hx*C_dot_min*(T_h_in - T_c_in)
+{The same streams in cross flow, LMTD method: correction factor in Q_dot = U*A*dT_log*F}
+F_cross = CorrectionFactor(crossflow_unmixed, NTU=NTU, C=C_star)
+{View factor from the floor to the ceiling of a room 5 m x 4 m, height 2.6 m}
+phi_fc = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
 
 "Press F5 to solve. Help > Function Reference describes all functions."
 '''
