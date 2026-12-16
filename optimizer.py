@@ -33,7 +33,8 @@ from parser import display_name
 from solver import SolveTimeout, solve_parametric, solve_system
 
 _LOCAL_ATTEMPTS = 6          # lokale Suchen je Anweisung (abwechselnd Powell / Nelder-Mead)
-OPTIMIZE_TIME_LIMIT = 120.0   # s je Optimierung (je Punkt einer Parameterstudie)
+DEFAULT_OPTIMIZE_TIME_LIMIT = 120.0
+OPTIMIZE_TIME_LIMIT = DEFAULT_OPTIMIZE_TIME_LIMIT   # s je Optimierung (je Punkt einer Parameterstudie); Settings > Solver
 GRID_POINTS_1D = 21           # Rasterpunkte bei einer variierten Größe
 GRID_BUDGET = 100             # Rasterpunkte gesamt bei mehreren Größen
 MAX_ROUNDS = 20               # Runden bei mehreren, voneinander abhängigen Anweisungen

@@ -585,6 +585,67 @@ check("V_dot/A mit m3/h und m2: keine einzelne Einheit bleibt -> SI aus der Dime
       units.get('u') == 'm/s', str(units))
 
 # ---------------------------------------------------------------------------
+print("=== Wurzelregel: Temperatur als n-te Wurzel (Gegenstück zur Potenzregel) ===")
+from parser import parse_equations as _parse
+from solver import _calculate_residual, _get_eval_context
+
+
+def character(text, known, zero_point_values=None, undetermined='delta_K'):
+    """Anzeige-Labels wie main._assign_result_units; mit Werten auch der Nullpunkt-Test."""
+    originals = _parse(text, parse_units=False)[4]
+    zero_point = None
+    if zero_point_values is not None:
+        context = _get_eval_context()
+        zero_point = (dict(zero_point_values), lambda equation, trial: _calculate_residual(equation, trial, context))
+    return propagate_all_units_complete(originals, dict(known), undetermined_temperature=undetermined,
+                                        differences_in_products=True, zero_point=zero_point)
+
+
+radiation = {'J': 'W/m^2', 'sigma': 'W/(m^2*K^4)', 'J_1': 'W/m^2', 'J_2': 'W/m^2', 'F_1': '', 'F_2': ''}
+_T = (450 / 5.670374419e-8) ** 0.25
+# mit dem Nullpunkt-Test galt eine allein als Wurzel definierte Temperatur als Differenz (nur K wählbar),
+# die umgestellte Form sigma*T^4 = J als absolut
+for title, text in (("^(1/4)", "T_r = (J/sigma)^(1/4)"), ("^0.25", "T_r = (J/sigma)^0.25"),
+                    ("sqrt(sqrt())", "T_r = sqrt(sqrt(J/sigma))"), ("Wurzel links", "(J/sigma)^(1/4) = T_r"),
+                    ("Summe in der Wurzel", "T_r = ((F_1*J_1 + F_2*J_2)/sigma)^(1/4)"),
+                    ("umgestellt (Potenzregel)", "sigma*T_r^4 = J")):
+    values = {'T_r': _T, 'J': 450.0, 'sigma': 5.670374419e-8, 'J_1': 450.0, 'J_2': 450.0, 'F_1': 0.4, 'F_2': 0.6}
+    units = character(text, radiation, values)
+    check(f"Strahlungstemperatur {title}: absolut (K, in °C wählbar)", units.get('T_r') == 'K', str(units.get('T_r')))
+units = character("T_1 = (J_1/sigma)^(1/4)\nT_2 = (J_2/sigma)^(1/4)\ndT = T_1 - T_2", radiation,
+                  {'T_1': _T, 'T_2': _T - 5, 'dT': 5.0, 'J_1': 450.0, 'J_2': 420.0, 'sigma': 5.670374419e-8})
+check("Differenz zweier Strahlungstemperaturen ist eine Differenz",
+      (units.get('T_1'), units.get('T_2'), units.get('dT')) == ('K', 'K', 'delta_K'), str(units))
+units = character("T_r = (J/sigma)^(1/4)\nT_op = (T_r + T_L)/2", {**radiation, 'T_L': 'K'},
+                  {'T_r': _T, 'T_L': 295.15, 'T_op': (_T + 295.15) / 2, 'J': 450.0, 'sigma': 5.670374419e-8}, undetermined='K')
+check("Mittel aus Strahlungs- und Lufttemperatur: beide absolut", (units.get('T_r'), units.get('T_op')) == ('K', 'K'), str(units))
+# enthält die Wurzel Temperaturgrößen, folgt der Charakter aus ihnen (früher: geometrisches Mittel zweier
+# Differenzen als absolute Temperatur, 17.3 K als -255.8 °C)
+units = character("dT_m = sqrt(dT_1*dT_2)", {'dT_1': 'delta_K', 'dT_2': 'delta_K'},
+                  {'dT_1': 30.0, 'dT_2': 10.0, 'dT_m': 300 ** 0.5}, undetermined='K')
+check("Geometrisches Mittel zweier Differenzen ist eine Differenz", units.get('dT_m') == 'delta_K', str(units))
+units = character("dT_1 = T_a - T_b\ndT_2 = T_c - T_b\ndT_m = (dT_1*dT_2)^(1/2)", {'T_a': 'K', 'T_b': 'K', 'T_c': 'K'},
+                  {'T_a': 353.15, 'T_b': 293.15, 'T_c': 313.15, 'dT_1': 60.0, 'dT_2': 20.0, 'dT_m': 1200 ** 0.5}, undetermined='K')
+check("Geometrisches Mittel berechneter Differenzen ist eine Differenz", units.get('dT_m') == 'delta_K', str(units))
+units = character("T_m = sqrt(T_1*T_2)\ndT = T_1 - T_m", {'T_1': 'K', 'T_2': 'K'},
+                  {'T_1': 300.0, 'T_2': 400.0, 'T_m': 120000 ** 0.5, 'dT': 300 - 120000 ** 0.5})
+check("Geometrisches Mittel zweier absoluter Temperaturen ist absolut", (units.get('T_m'), units.get('dT')) == ('K', 'delta_K'),
+      str(units))
+# eine Summe entscheidet vor der Wurzelregel (wie vor der Potenzregel): dT = Wurzel und T_m = T_a + dT
+units = character("dT = (q/a_2)^(1/2)\nT_m = T_a + dT", {'q': 'W/m^2', 'a_2': 'W/(m^2*K^2)', 'T_a': 'K'},
+                  {'q': 90.0, 'a_2': 0.1, 'dT': 30.0, 'T_a': 293.15, 'T_m': 323.15})
+check("Wurzel einer Größe, die als Differenz in einer Summe steht: Differenz", (units.get('dT'), units.get('T_m')) == ('delta_K', 'K'),
+      str(units))
+# Gegenproben: der Nullpunkt-Test entscheidet weiter, wo keine Wurzel steht
+units = character("dT = Q/(m*c)", {'Q': 'J', 'm': 'kg', 'c': 'J/(kg*K)'}, {'Q': 1000.0, 'm': 1.0, 'c': 100.0, 'dT': 10.0}, undetermined='K')
+check("Gegenprobe dT = Q/(m*c): Differenz", units.get('dT') == 'delta_K', str(units))
+units = character("m_3 = m_1 + m_2\nm_3*T_3 = m_1*T_1 + m_2*T_2", {'m_1': 'kg/s', 'm_2': 'kg/s', 'T_1': 'K', 'T_2': 'K'},
+                  {'m_1': 1.0, 'm_2': 3.0, 'm_3': 4.0, 'T_1': 293.15, 'T_2': 333.15, 'T_3': 323.15}, undetermined='delta_K')
+check("Gegenprobe Mischung: absolut", units.get('T_3') == 'K', str(units))
+units = character("Nu = 0.5*(dT/L)^(1/4)", {'dT': 'delta_K', 'L': 'm'}, {'dT': 10.0, 'L': 1.0, 'Nu': 0.889})
+check("Gegenprobe: Wurzel ohne Temperatur-Dimension betrifft die Regel nicht", units.get('dT') == 'delta_K', str(units))
+
+# ---------------------------------------------------------------------------
 print()
 print(f"{len(PASSED)}/{len(PASSED) + len(FAILED)} Tests bestanden")
 if FAILED:

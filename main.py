@@ -18,17 +18,19 @@ if sys.platform == 'darwin':
 import tkinter as tk
 from tkinter import messagebox, filedialog
 from tkinter import font as tkfont
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import customtkinter as ctk
 
 from parser import (parse_equations, validate_system, display_name, unmangle, readable,
                     parse_start_values, parse_start_value, start_value_entries, start_values_edit,
                     parse_optimization, start_value_units, parse_reference_states, remove_comments,
-                    wavelength_literals, declared_angle_exponents, is_constant_name, mangle_keywords)
+                    wavelength_literals, declared_angle_exponents, is_constant_name, mangle_keywords,
+                    comment_mask, indexed_name)
 import physical_constants
 import heat_transfer
 from function_browser import FunctionBrowser, insert_segments
+import array_table
 from version import __version__
 from solver import solve_system, solve_parametric, SolveAnalysis
 import solver as solver_module
@@ -59,6 +61,7 @@ except ImportError:
 
 # Optimierung (MINIMIZE/MAXIMIZE ... VARY ...)
 try:
+    import optimizer as optimizer_module
     from optimizer import optimize_system, optimize_parametric
     OPTIMIZER_AVAILABLE = True
 except ImportError:
@@ -124,6 +127,7 @@ COLORS = {
     "error": ("#b91c1c", "#f87171"),
     "warning": ("#b45309", "#fbbf24"),
     "info": ("#1d4ed8", "#60a5fa"),
+    "comment": ("#1d4ed8", "#6cb6ff"),      # Kommentare im Editor (blau)
     "value": ("#1e3a8a", "#fbbf24"),
     "border": ("#b9c0cc", "#2d3748"),
 }
@@ -141,7 +145,76 @@ PLOT_HINT = "Use Plot menu for visualization"
 # Schriftgröße des Gleichungs-Editors (pt)
 FONT_SIZE_MIN = 6
 FONT_SIZE_MAX = 36
+
+# Rückfrage, bevor nicht gespeicherte Gleichungen verloren gehen (Examples, New, Open, Schließen)
+UNSAVED_TITLE = "Unsaved Changes"
+UNSAVED_QUESTIONS = {
+    "example": "Inserting the example replaces the equations in the editor.",
+    "new": "A new file replaces the equations in the editor.",
+    "open": "Opening a file replaces the equations in the editor.",
+    "close": "The equations in the editor have not been saved.",
+}
 FONT_SIZE_DEFAULT = 16
+COMMENT_TAG = "comment"                 # Marke der Kommentare im Editor
+
+
+# --- Einstellungen des Lösers (Settings > Solver): Genauigkeit und Zeitlimits, gelten für die Sitzung ---
+
+SOLVER_SETTINGS_NOTE = (
+    "Relative residual: an equation counts as solved when its residual is below this fraction of the size "
+    "of its terms. Smaller values can keep sheets with fluid properties from converging.\n\n"
+    "Time limits: per solving run (per point of a parameter study) and per optimization. With a longer "
+    "limit a single block or equation gets more time as well.\n\n"
+    "The values apply from the next Solve and are not saved when the program is closed.")
+
+
+def solver_setting_rows() -> list:
+    """Je Einstellung: (Schlüssel, Beschriftung, Modul, Name im Modul, zulässiger Bereich, Vorgabe, Einheit)."""
+    rows = [("tolerance", "Relative residual", solver_module, "RESIDUAL_TOLERANCE",
+             solver_module.RESIDUAL_TOLERANCE_RANGE, solver_module.DEFAULT_RESIDUAL_TOLERANCE, ""),
+            ("time_limit", "Time limit per solve", solver_module, "SOLVE_TIME_LIMIT",
+             solver_module.TIME_LIMIT_RANGE, solver_module.DEFAULT_SOLVE_TIME_LIMIT, "s")]
+    if OPTIMIZER_AVAILABLE:
+        rows.append(("optimize_time_limit", "Time limit per optimization", optimizer_module, "OPTIMIZE_TIME_LIMIT",
+                     solver_module.TIME_LIMIT_RANGE, optimizer_module.DEFAULT_OPTIMIZE_TIME_LIMIT, "s"))
+    return rows
+
+
+def solver_setting(key: str) -> float:
+    """Aktueller Wert einer Einstellung des Lösers."""
+    _, _, module, name, _, _, _ = next(row for row in solver_setting_rows() if row[0] == key)
+    return getattr(module, name)
+
+
+def set_solver_setting(key: str, text) -> str:
+    """
+    Setzt eine Einstellung des Lösers aus einer Eingabe (Text oder Zahl). Liefert '' oder die Meldung,
+    warum die Eingabe nicht gilt - dann bleibt der bisherige Wert.
+    """
+    _, label, module, name, (low, high), default, unit = next(row for row in solver_setting_rows() if row[0] == key)
+    try:
+        value = float(str(text).strip())
+    except ValueError:
+        return f"{label}: '{str(text).strip()}' is not a number (e.g. {default:g})"
+    if not low <= value <= high:                 # auch nan
+        return f"{label}: allowed range {low:g} ... {high:g}{' ' + unit if unit else ''}"
+    setattr(module, name, value)
+    return ""
+
+
+def reset_solver_settings() -> None:
+    """Alle Einstellungen des Lösers auf die Vorgabe."""
+    for _, _, module, name, _, default, _ in solver_setting_rows():
+        setattr(module, name, default)
+
+
+def solver_settings_text() -> str:
+    """Einstellungen des Lösers, die von der Vorgabe abweichen, als eine Zeile für den Bericht ('' = Vorgabe)."""
+    changed = [f"{label.lower()} {getattr(module, name):g}{' ' + unit if unit else ''} "
+               f"(default {default:g}{' ' + unit if unit else ''})"
+               for _, label, module, name, _, default, unit in solver_setting_rows()
+               if getattr(module, name) != default]
+    return "Solver settings: " + ", ".join(changed) if changed else ""
 
 # Text der Funktionsreferenz (Help -> Function Reference).
 # Alle Werte intern in SI - Zahlen OHNE Einheit werden als SI interpretiert.
@@ -154,10 +227,15 @@ One equation per line, in any form and any order:
   ^ = power (x^2), * must always be written (2*x, r_1*(a+b));
   · can be used instead of * (0.475·10^-6)
 Decimal POINT, not comma: 0.71 (a comma is reported as error)
-Comments: "text" or {text} (also over several lines); # is not a
-  comment character (reported with the line) - name# is a constant
-A long equation may continue on the next line inside an open
-bracket, if the line ends with '(', ',' or an operator:
+Comments: "text" or {text} (also over several lines), shown in
+  blue in the editor; # is not a comment character (reported with
+  the line) - name# is a constant
+A long line continues on the next line if it ends with ...
+(a comment may follow the three dots):
+  Q_dot = m_dot*c_p*(T_2 - T_1) ...    "water side"
+          + U*A*(T_amb - T_m)
+or inside an open bracket, if the line ends with '(', ',' or an
+operator:
   Nu = IF(Re, 2300, 3.66, 3.66,
           0.023*Re^0.8*Pr^0.4)
 Values with units only in assignments 'name = number unit':
@@ -169,6 +247,7 @@ Values with units only in assignments 'name = number unit':
   b = 0.25 kg/kWh    (prefixes stay prefixes: 1/kPa, kg/MJ)
   r = 2 °C/h         (°C in a compound unit is a difference: K/h)
   n = 1450 rpm       (rpm = U/min = 1/min: revolutions per time)
+  T = +5 °C          (a sign before the number, also T=+5 °C in calls)
 Only the unit symbols of the program count (kW, min, m3/h, l/d,
 kWh/a, SI prefixes before SI units): 5 Min, 75 PS, 20 qm, 5 KW or
 20 Grad are reported instead of being read as some other unit.
@@ -208,6 +287,9 @@ ln(x)                       Natural logarithm
 log10(x), lg(x)             Base 10 logarithm
 sqrt(x)                     Square root
 abs(x)                      Absolute value
+sign(x)                     Sign: -1 for x < 0, 0 for x = 0, 1 for
+                            x > 0 (a number, whatever unit x has):
+                            dp = C*V_dot^2*sign(V_dot)
 ceil(x), floor(x), round(x) Round up / down / to nearest integer
                             (round: 2.5 -> 3, -2.5 -> -3)
 max(a, b), min(a, b)        Maximum / minimum
@@ -224,7 +306,7 @@ are correct; asin/acos/atan give the angle if the result is used as
 an angle with a unit (a + asin(x)). A number in a sum with an angle
 is a value in rad (hint ⓘ) - write c = 90 deg. Formulas from the
 literature that use radians (e.g. view factors): atan(x)*pi/180.
-Not available: user-defined functions.
+Functions of the sheet (FUNCTION name(a, b) = ...): see below.
 
 CONSTANTS - name#:
 ------------------
@@ -267,6 +349,36 @@ If a or b is itself unknown (iterated), the equation jumps at
 a = b; if the solver fails, set an initial value (see below).
 Comparisons (<, >, ==) and if/else are not available otherwise.
 
+INDEXED QUANTITIES, LOOPS, FUNCTIONS OF THE SHEET:
+--------------------------------------------------
+x[3] is a quantity of its own, like x_3 (index: integer from 0).
+Several values at once, one per element, with one unit:
+  C[1..3] = [25 312.5 39.06] Pa/(m^3/h)^2
+  V_dot[1..3] = 0.5 m^3/h           (one value for all elements)
+A list WITHOUT index (C = [25 30 35]) stays a parametric study.
+The index may be calculated from integers given in the sheet:
+  N = 3         then x[N], x[N-1], x[2*N]
+FOR repeats equations for every value of a counter:
+  FOR i = 1:3                       (also start:step:end, 1:N)
+      dp[i] = C[i]*V_dot[i]^2*sign(V_dot[i])
+  END
+  dp_tot = dp[1] + dp[2] + dp[3]
+Inside the loop i is a number (x[i+1] = x[i] + i). Loops may be
+nested. Not inside a loop: MINIMIZE, EQUILIBRIUM, REFERENCE.
+Messages name the line of the sheet and the counter (i = 2).
+Results: indexed quantities appear as a table in the tab Arrays
+(rows = index, columns = quantities, unit in the column head -
+click the head to choose another unit for the whole column).
+A function of the sheet is an expression with a name:
+  FUNCTION dp_R(C, V) = C*V^2*sign(V)
+  C_1 = 25
+  V_1 = -2
+  dp_1 = dp_R(C_1, V_1)             {-100; also dp_R(C[1], V_dot[1])}
+Every call is replaced by the expression before solving, so
+units are derived and checked as usual. Case distinctions with
+IF(a, b, x, y, z); a long expression continues with ... at the
+end of the line. Blocks with several statements are not available.
+
 OPTIMISATION - MINIMIZE / MAXIMIZE:
 -----------------------------------
 One line in the sheet:
@@ -302,7 +414,8 @@ If they influence each other, the result is an equilibrium
 (no goal gets better alone) - for a joint optimum form ONE goal.
 Diagram goal over x: replace the MINIMIZE line by a parametric
 study x = a:step:b unit.
-Time limit: 120 s per optimisation (per point of a study).
+Time limit: 120 s per optimisation (per point of a study;
+see SOLVER SETTINGS).
 
 INITIAL VALUES (Solve > Initial Values):
 ----------------------------------------
@@ -648,14 +761,18 @@ Plot > Quick Plot X-Y.
 
 FILES AND PDF:
 --------------
-File > Save stores the sheet as text (.hes, .txt). File > Export
-PDF (Ctrl+P) writes the equations with their line numbers and the
-solution into a PDF file, to hand in or to check a calculation
-later: results in alphabetical order with the units shown, all
-points of a parametric study, messages, unit warnings, hints and
-residuals. Equations or solution can also be exported alone. If
-the sheet was changed after the last Solve, the export offers to
-solve first - otherwise the PDF says so.
+File > Save stores the sheet as text (.hes, .txt). Before New,
+Open, Examples or closing the program replace equations that have
+not been saved, the program asks whether to save them.
+File > Export PDF (Ctrl+P) writes the equations and the solution
+into a PDF file, to hand in or to check a calculation later:
+comments in blue, results in alphabetical order with the units
+shown, all points of a parametric study, messages, unit warnings,
+hints and residuals. Equations or solution can also be exported
+alone. Line numbers beside the equations in the PDF: tick
+File > Export PDF > Line Numbers (the messages name the line).
+If the sheet was changed after the last Solve, the export offers
+to solve first - otherwise the PDF says so.
 
 VIEW:
 -----
@@ -664,14 +781,27 @@ View > Line Numbers or F7. Light mode with white background and
 black text, e.g. for a projector: View > Light Mode, F6 or the
 button ☀ / ☾. Font size: Ctrl + / Ctrl -.
 
+SOLVER SETTINGS:
+----------------
+Settings > Solver (for the running session, not saved):
+Relative residual - an equation counts as solved when its
+  residual is below this fraction of the size of its terms
+  (default 1e-8, allowed 1e-12 ... 1e-5). Smaller values can keep
+  sheets with fluid properties from converging.
+Time limit per solve (default 60 s, per point of a study) and per
+  optimization (default 120 s). With a longer limit a single block
+  or equation gets more time as well.
+A PDF export names settings that differ from the defaults.
+
 MESSAGES:
 ---------
 Errors name the line and mark the position with ▶, e.g.
   Zeile 14: 'r_1' ist keine Funktion ... bei: r_1 ▶( ...
 Unterbestimmt  = equations missing (lists the unknowns)
 Überbestimmt / Widersprüchlich = too many or conflicting values
-Abbruch nach Zeitlimit = no solution within 60 s: set initial
-  values (Solve > Initial Values) or simplify the system
+Abbruch nach Zeitlimit = no solution within the time limit (60 s):
+  set initial values (Solve > Initial Values), simplify the
+  system or raise the limit (Settings > Solver)
 Startwert ... / Startwerte-Block = error in {$Startwerte ... $}
   (line number as for equations)
 Einheit nicht bestimmbar = the unit of these quantities does not
@@ -740,6 +870,23 @@ def name_sort_key(name: str):
     shown = display_name(name)
     parts = re.split(r'(\d+)', shown.lower())
     return [int(part) if index % 2 else part for index, part in enumerate(parts)], shown.swapcase()
+
+
+def fitted_name(name: str, available: float, measure) -> str:
+    """
+    Name einer Ergebniszeile für eine zu schmale Spalte: in der MITTE gekürzt (…), das Ende bleibt -
+    dort steht, was gleichartige Größen unterscheidet (dp[1] / dp[2], T_pr_xp / T_pr_xm). Am Ende
+    abgeschnitten wären C_pipe[1], C_pipe[2], C_pipe[3] dreimal "C_pipe". measure: Textbreite in Pixel.
+    """
+    if measure(name) <= available:
+        return name
+    bracket = name.rfind('[')
+    tail = name[bracket:] if bracket > 0 and name.endswith(']') else name[-3:]
+    head = name[:len(name) - len(tail)]
+    while head and measure(f"{head}…{tail}") > available:
+        head = head[:-1]
+    shortened = f"{head}…{tail}"
+    return shortened if len(shortened) < len(name) else name       # ein kurzer Name wird nicht länger
 
 
 def fluid_help_text() -> str:
@@ -865,6 +1012,7 @@ class EquationSolverApp(ctk.CTk):
         self._line_numbers_shown = True
         self._line_number_state = None
         self._line_number_job = None
+        self._comment_state = None          # (Text, Erscheinungsbild), für die die Kommentare gefärbt sind
 
         # Re-Entrancy-Schutz: solve() ruft self.update() auf (Fortschritt),
         # dabei dürfen F5/Solve/New/Open/Clear keinen zweiten Lauf starten
@@ -881,6 +1029,10 @@ class EquationSolverApp(ctk.CTk):
         self.last_solve_stats = {}
         self.last_analysis = None
         self.current_unit_values = {}  # Einheiten-Informationen für Variablen
+        self.arrays_tab = None      # Reiter Arrays (nur wenn das Blatt Größen mit Index enthält)
+        self.array_table = None     # die Tabelle darin (array_table.ArrayTable)
+        self._array_fields = {}     # angezeigter Name -> {Index: interner Name}
+        self._array_units = {}      # angezeigter Name -> im Spaltenkopf gewählte Einheit
         self.value_labels = {}  # Referenzen auf Value-Labels (für Unit-Änderung)
         self.unit_dropdowns = {}  # Referenzen auf Unit-Dropdowns
         self.temp_display_unit = ctk.StringVar(value="degC")  # Standard-Anzeigeeinheit für Temperaturen (°C)
@@ -893,6 +1045,9 @@ class EquationSolverApp(ctk.CTk):
         # vollständige Meldung (die Info-Zeile kürzt lange Meldungen)
         self._solved_text = None
         self._full_message = None
+        self._solved_settings = ""          # geänderte Einstellungen des Lösers beim letzten Lösen (für das PDF)
+        # File > Export PDF > Line Numbers: Zeilennummern neben den Gleichungen im PDF (Vorgabe: ohne)
+        self.pdf_line_numbers = tk.BooleanVar(value=False)
         for display_var in (self.temp_display_unit, self.pressure_display_unit,
                             self.energy_display_unit, self.power_display_unit):
             display_var.trace_add("write", lambda *args: self._refresh_results())
@@ -906,6 +1061,13 @@ class EquationSolverApp(ctk.CTk):
         self._create_main_content()
         self._create_statusbar()
         self._create_menu()
+        # Schließen (Fensterknopf, Exit, unter macOS Cmd+Q) fragt bei ungespeicherten Änderungen nach
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if sys.platform == "darwin":
+            try:
+                self.createcommand("::tk::mac::Quit", self._on_close)
+            except Exception:
+                pass
         self._setup_bindings()
 
     def _create_header(self):
@@ -1186,9 +1348,67 @@ class EquationSolverApp(ctk.CTk):
             if signature != self._line_number_state:
                 self._line_number_state = signature
                 self._draw_line_numbers()
+            text = self.equations_text._textbox.get("1.0", "end-1c")
+            if (text, ctk.get_appearance_mode()) != self._comment_state:
+                self._highlight_comments(text)
             self._line_number_job = self.after(100, self._watch_line_numbers)
         except tk.TclError:
             self._line_number_job = None          # Fenster wird geschlossen
+
+    def _fit_row_name(self, label):
+        """Passt den Namen einer Ergebniszeile der Breite ihrer Spalte an (fitted_name); nur am sichtbaren Fenster."""
+        try:
+            if not label.winfo_viewable():          # nur am sichtbaren Fenster (auch die Eltern sichtbar)
+                return
+            # Breite des ganzen Namensfelds (das innere Textfeld ist bei diesem Ereignis noch nicht angeordnet)
+            font = tkfont.Font(font=label._label.cget("font"))
+            text = fitted_name(label.full_name, label.winfo_width() - 2, font.measure)
+            if text != label.cget("text"):
+                label.configure(text=text)
+        except (tk.TclError, AttributeError):
+            pass
+
+    # === Kommentare im Editor ===
+
+    def _highlight_comments(self, text: Optional[str] = None):
+        """
+        Färbt die Kommentare ("..." und {...}, auch über mehrere Zeilen) im Editor blau. Was ein
+        Kommentar ist, sagt dieselbe Erkennung wie beim Einlesen (parser.comment_mask) - ein nicht
+        geschlossener Kommentar bleibt in Textfarbe, wie ihn auch der Parser als Fehler liest.
+        Aufgerufen von der Überwachung (_watch_line_numbers), sobald sich der Text oder das
+        Erscheinungsbild geändert hat.
+        """
+        box = self.equations_text._textbox
+        if text is None:
+            text = box.get("1.0", "end-1c")
+        box.tag_remove(COMMENT_TAG, "1.0", "end")
+        box.tag_configure(COMMENT_TAG, foreground=theme_color("comment"))
+        box.tag_lower(COMMENT_TAG)                    # eine Auswahl bleibt als Auswahl sichtbar
+        if '"' in text or '{' in text:
+            mask = comment_mask(text)
+            offset = 0
+            for number, line in enumerate(text.split("\n"), start=1):
+                column, length = 0, len(line)
+                while column < length:
+                    if not mask[offset + column]:
+                        column += 1
+                        continue
+                    end = column
+                    while end < length and mask[offset + end]:
+                        end += 1
+                    box.tag_add(COMMENT_TAG, f"{number}.{column}", f"{number}.{end}")
+                    column = end
+                offset += length + 1
+        self._comment_state = (text, ctk.get_appearance_mode())
+
+    def refresh_comment_colors(self):
+        """Färbt die Kommentare sofort (sonst beim nächsten Vergleich nach höchstens 0.1 s)."""
+        self._highlight_comments()
+
+    def comment_ranges(self) -> list:
+        """Die gefärbten Bereiche des Editors als [(Anfang, Ende)] in Tk-Schreibweise 'Zeile.Spalte' (für Tests)."""
+        ranges = [str(index) for index in self.equations_text._textbox.tag_ranges(COMMENT_TAG)]
+        return list(zip(ranges[0::2], ranges[1::2]))
 
     def _line_number_positions(self):
         """[(Zeilennummer, y in der Leiste)] der sichtbaren Zeilen des Editors."""
@@ -1274,6 +1494,9 @@ class EquationSolverApp(ctk.CTk):
         self.paned.configure(background=theme_color("bg_dark"))     # Trennbalken in der Fensterfarbe
         self._refresh_backgrounds()
         self.refresh_line_numbers()               # Leiste sofort in den neuen Farben
+        self.refresh_comment_colors()             # Kommentare im Blau des neuen Erscheinungsbilds
+        if self.array_table is not None:
+            self.array_table.redraw()             # Tabelle der Größen mit Index (Tk-Zeichenflächen)
         self.status_label.configure(text=f"{'Light' if light else 'Dark'} mode")
 
     def _refresh_backgrounds(self):
@@ -1514,9 +1737,19 @@ class EquationSolverApp(ctk.CTk):
         ctk.CTkLabel(self.table_header, text="VALUE", font=ctk.CTkFont(size=11, weight="bold"),
                       text_color=COLORS["text_dim"], anchor="e").pack(side="right", padx=5)
 
+        # Verweis auf den Reiter Arrays (nur sichtbar, wenn das Blatt Größen mit Index enthält)
+        self._arrays_hint_font = ctk.CTkFont(size=11)
+        self.arrays_hint = ctk.CTkLabel(self.results_scroll, text="", font=self._arrays_hint_font,
+                                        text_color=COLORS["info"], anchor="w", cursor="hand2")
+        self.arrays_hint.grid(row=1, column=0, columnspan=2, sticky="ew", padx=5, pady=(0, 4))
+        self.arrays_hint.bind("<Button-1>", lambda e: self.show_arrays())
+        self.arrays_hint.bind("<Enter>", lambda e: self._arrays_hint_font.configure(underline=True))
+        self.arrays_hint.bind("<Leave>", lambda e: self._arrays_hint_font.configure(underline=False))
+        self.arrays_hint.grid_remove()
+
         # Container für Variablen-Zeilen
         self.var_rows_container = ctk.CTkFrame(self.results_scroll, fg_color="transparent")
-        self.var_rows_container.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        self.var_rows_container.grid(row=2, column=0, columnspan=2, sticky="nsew")
 
     def _create_residuals_tab(self):
         """Erstellt den Inhalt des Residuals Tabs."""
@@ -1991,9 +2224,11 @@ class EquationSolverApp(ctk.CTk):
         export_menu.add_command(label="Equations and Solution...", command=self.export_pdf, accelerator="Ctrl+P")
         export_menu.add_command(label="Equations...", command=lambda: self.export_pdf(solution=False))
         export_menu.add_command(label="Solution...", command=lambda: self.export_pdf(equations=False))
+        export_menu.add_separator()
+        export_menu.add_checkbutton(label="Line Numbers", variable=self.pdf_line_numbers)
         file_menu.add_cascade(label="Export PDF", menu=export_menu)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.quit)
+        file_menu.add_command(label="Exit", command=self._on_close)
 
         # Edit Menü
         edit_menu = tk.Menu(menubar, tearoff=0)
@@ -2159,9 +2394,38 @@ class EquationSolverApp(ctk.CTk):
         self.last_sweep_vars = {}
         self.last_analysis = None
 
+    def _has_unsaved_changes(self) -> bool:
+        """Steht im Editor Text, der seit dem Speichern, Öffnen bzw. Einfügen des Beispiels geändert wurde?"""
+        return (bool(self.equations_text._textbox.edit_modified())
+                and bool(self.equations_text.get("1.0", "end-1c").strip()))
+
+    def _confirm_discard(self, action: str) -> bool:
+        """
+        Rückfrage, bevor das Blatt ersetzt wird (Examples, New, Open) bzw. das Programm schließt:
+        nur wenn der Editor nicht gespeicherte Gleichungen enthält. Ja speichert (Save bzw. Save As),
+        Nein verwirft, Abbrechen lässt alles, wie es ist. Liefert True, wenn es weitergehen darf -
+        nach "Ja" nur, wenn wirklich gespeichert wurde (Dateidialog abgebrochen, Schreibfehler: nein).
+        """
+        if not self._has_unsaved_changes():
+            return True
+        question = ("Save the current sheet before closing?" if action == "close"
+                    else "Save the current sheet first?")
+        answer = messagebox.askyesnocancel(UNSAVED_TITLE, f"{UNSAVED_QUESTIONS[action]}\n\n{question}")
+        if answer is None:
+            return False
+        if answer:
+            self.save_file()
+            return not self._has_unsaved_changes()
+        return True
+
+    def _on_close(self):
+        """Fenster schließen bzw. File > Exit - bei ungespeicherten Änderungen mit Rückfrage."""
+        if self._confirm_discard("close"):
+            self.destroy()
+
     def new_file(self):
         """Erstellt eine neue leere Datei."""
-        if self._solving:
+        if self._solving or not self._confirm_discard("new"):
             return
         self.equations_text.delete("1.0", "end")
         self.clear_results()
@@ -2183,7 +2447,7 @@ class EquationSolverApp(ctk.CTk):
 
     def open_file(self):
         """Öffnet eine Datei."""
-        if self._solving:
+        if self._solving or not self._confirm_discard("open"):
             return
         filetypes = [("HES Files", "*.hes"), ("Text Files", "*.txt"), ("All Files", "*.*")]
         filepath = _suppress_macos_warning(lambda: filedialog.askopenfilename(
@@ -2228,6 +2492,7 @@ class EquationSolverApp(ctk.CTk):
             content = self.equations_text.get("1.0", "end-1c")
             with open(filepath, 'w', encoding='utf-8') as f:
                 f.write(content)
+            self.equations_text._textbox.edit_modified(False)    # gespeichert: nichts geht verloren
             self.status_label.configure(text=f"Saved: {os.path.basename(filepath)}")
             return True
         except Exception as e:
@@ -2250,7 +2515,8 @@ class EquationSolverApp(ctk.CTk):
 
     def export_pdf(self, equations: bool = True, solution: bool = True) -> bool:
         """
-        File > Export PDF: schreibt die Gleichungen (mit Zeilennummern) und/oder die Lösung als PDF.
+        File > Export PDF: schreibt die Gleichungen (Kommentare blau; mit Zeilennummern, wenn
+        File > Export PDF > Line Numbers angehakt ist) und/oder die Lösung als PDF.
 
         Gehört die angezeigte Lösung nicht zum Text im Editor, wird gefragt, ob vorher gelöst
         werden soll: ein Bericht aus neuen Gleichungen und alten Ergebnissen ließe sich nicht
@@ -2314,7 +2580,10 @@ class EquationSolverApp(ctk.CTk):
         lines = ([self.current_file] if self.current_file else []) + [f"Exported {created:%Y-%m-%d %H:%M} · {program}"]
         blocks = [pdf_export.Title(title, lines)]
         if equations:
-            blocks += [pdf_export.Heading("Equations"), pdf_export.Code(text)]
+            # Kommentare in blauer Schrift wie im Editor; Zeilennummern nach File > Export PDF > Line Numbers
+            blocks += [pdf_export.Heading("Equations"),
+                       pdf_export.Code(text, line_numbers=bool(self.pdf_line_numbers.get()),
+                                       comments=comment_mask(text))]
         if solution:
             blocks += self._solution_blocks(text)
         return blocks
@@ -2347,6 +2616,9 @@ class EquationSolverApp(ctk.CTk):
         stats = readable(solve_msg or "").strip()
         if stats and stats != info and stats != "Partial solution":
             blocks.append(Paragraph(stats, color="dim"))
+        if self._solved_settings:
+            # mit anderer Genauigkeit bzw. anderem Zeitlimit gelöst: gehört zur Nachvollziehbarkeit
+            blocks.append(Paragraph(self._solved_settings, color="dim"))
         if info:
             is_error = tuple(self.info_label.cget("text_color")) == tuple(COLORS["error"])
             blocks.append(Paragraph(info, color="error" if is_error else "text"))
@@ -2354,7 +2626,8 @@ class EquationSolverApp(ctk.CTk):
         # Ergebnisse: Einzelwerte als Liste, Größen einer Parameterstudie als Tabelle über alle Punkte
         names = sorted(solution, key=name_sort_key)
         scalars = []
-        for var in (name for name in names if not isinstance(solution[name], np.ndarray)):
+        for var in (name for name in names if not isinstance(solution[name], np.ndarray)
+                    and indexed_name(name) is None):
             value, unit = self._display_values(var, solution[var])
             label, dropdown = self.value_labels.get(var), self.unit_dropdowns.get(var)
             scalars.append([display_name(var),
@@ -2363,6 +2636,15 @@ class EquationSolverApp(ctk.CTk):
         if scalars:
             blocks += [Heading(f"Results ({len(scalars)})", 2),
                        Table(["Variable", "Value", "Unit"], scalars, align="lrl")]
+        if self._array_fields and self.array_table is not None:
+            # Größen mit Index wie im Reiter Arrays: Zeilen = Index, Spalten = Größen, Einheit im Kopf
+            shown = self.array_table.columns
+            blocks += [Heading(f"Arrays ({len(shown)})", 2),
+                       Table(["#"] + [column.name for column in shown],
+                             [[str(index)] + [column.cells.get(index, "") for column in shown]
+                              for index in self.array_table.indices],
+                             units=[""] + [column.unit for column in shown], align="r" * (len(shown) + 1),
+                             key_columns=1)]
         arrays = [name for name in names if isinstance(solution[name], np.ndarray)]
         if arrays:
             sweeps = [name for name in (self.last_sweep_vars or {}) if name in arrays]    # Reihenfolge im Blatt
@@ -2450,6 +2732,7 @@ class EquationSolverApp(ctk.CTk):
 
         equations_text = self.equations_text.get("1.0", "end-1c")
         self._solved_text = equations_text      # der PDF-Export prüft, ob die Lösung zum Text gehört
+        self._solved_settings = solver_settings_text()
 
         # Alte Lösung verwerfen, BEVOR geparst wird - sonst bliebe sie bei einem
         # Parse-Fehler (z.B. unbekannte Einheit) stehen und Plot zeigte alte Daten
@@ -3377,6 +3660,8 @@ class EquationSolverApp(ctk.CTk):
         self.value_labels = {}
         self.unit_dropdowns = {}
         self.current_unit_values = {}
+        self._array_units = {}
+        self._show_arrays({})
 
         # Residuals Tab zurücksetzen
         for section in self.residuals_sections:
@@ -3386,7 +3671,7 @@ class EquationSolverApp(ctk.CTk):
 
     def _refresh_results(self):
         """Zeigt die letzten Ergebnisse erneut an (z.B. nach Wechsel der Anzeige-Einheit)."""
-        if not self._last_results_args or not self.value_labels:
+        if not self._last_results_args or not (self.value_labels or self._array_fields):
             return
         # Status- und Info-Zeile (evtl. Fehlermeldung) unverändert lassen
         saved = [(label, label.cget("text"), label.cget("text_color"))
@@ -3427,6 +3712,8 @@ class EquationSolverApp(ctk.CTk):
         # Variablen-Tabelle
         row_idx = 0
         for var in sorted(solution.keys(), key=name_sort_key):    # alphabetisch nach dem angezeigten Namen
+            if indexed_name(var) is not None:
+                continue                # Größen mit Index stehen als Tabelle im Reiter Arrays
             val = solution[var]
 
             # Zeile erstellen
@@ -3447,22 +3734,7 @@ class EquationSolverApp(ctk.CTk):
             display_val, display_unit = self._display_values(var, val)
             has_unit = bool(display_unit)
 
-            if isinstance(val, np.ndarray):
-                # Für Arrays: Zeige Bereich (min → max) in der Anzeige-Einheit
-                if np.all(np.isnan(display_val)):
-                    val_text = f"[{len(val)}× nan]"
-                else:
-                    # Erster -> letzter Punkt (Reihenfolge der Parameterstudie), nicht min -> max
-                    finite = display_val[np.isfinite(display_val)]
-                    first_val, last_val = finite[0], finite[-1]
-                    if np.all(finite == first_val):
-                        val_text = f"[{len(val)}× {first_val:.4g}]"
-                    else:
-                        val_text = f"[{len(val)}× {first_val:.4g}→{last_val:.4g}]"
-                    if finite.size < len(val):
-                        val_text += f" ({len(val) - finite.size}× nan)"
-            else:
-                val_text = self._value_text(display_val)
+            val_text = self._shown_text(display_val)
 
             # Unit Dropdown oder Platzhalter (rechts außen, vor Value)
             if has_unit and not isinstance(val, np.ndarray):
@@ -3537,8 +3809,153 @@ class EquationSolverApp(ctk.CTk):
             val_label.pack(side="right", padx=5)
             self.value_labels[var] = val_label
             var_label.pack(side="left", padx=5)
+            # zu schmale Spalte: Name in der Mitte kürzen, damit der Index bzw. das Ende lesbar bleibt
+            var_label.full_name = display_name(var)
+            var_label.bind("<Configure>", lambda event, label=var_label: self._fit_row_name(label))
 
             row_idx += 1
+        self._fit_value_column()
+        self._show_arrays(solution)
+
+    @staticmethod
+    def _series_text(values: np.ndarray) -> str:
+        """Werte einer Parameterstudie in einer Zeile: [n× erster→letzter] (Reihenfolge der Studie)."""
+        if np.all(np.isnan(values)):
+            return f"[{len(values)}× nan]"
+        finite = values[np.isfinite(values)]
+        first, last = finite[0], finite[-1]
+        text = f"[{len(values)}× {first:.4g}]" if np.all(finite == first) else f"[{len(values)}× {first:.4g}→{last:.4g}]"
+        return text + (f" ({len(values) - finite.size}× nan)" if finite.size < len(values) else "")
+
+    def _shown_text(self, display_value) -> str:
+        """Text eines angezeigten Werts: eine Zahl bzw. die Zusammenfassung einer Parameterstudie."""
+        return self._series_text(display_value) if isinstance(display_value, np.ndarray) else self._value_text(display_value)
+
+    # === Reiter Arrays: Größen mit Index als Tabelle ===
+
+    def _unit_choices(self, var: str, unit: str) -> list:
+        """Wählbare Einheiten einer Größe zu ihrer Anzeige-Einheit (wie in der Ergebnisliste)."""
+        if not UNITS_AVAILABLE or not unit:
+            return []
+        if unit == '-':
+            return list(get_compatible_units(''))
+        stored = self.current_unit_values.get(var)
+        is_difference = stored is not None and stored.original_unit == 'delta_K'
+        choices = list(dict.fromkeys(pretty_unit(u) for u in get_compatible_units('delta_K' if is_difference else unit)))
+        return choices if unit in choices else [unit] + choices
+
+    def _element_shown(self, var: str, value, unit: Optional[str] = None):
+        """
+        (Anzeige-Wert, Einheit) eines Elements: in der Anzeige-Einheit wie in der Ergebnisliste oder,
+        wenn im Spaltenkopf eine andere gewählt wurde, aus dem SI-Wert der Lösung in dieser Einheit.
+        """
+        shown, own = self._display_values(var, value)
+        if not own and var in getattr(self, '_dimensionless_results', ()):
+            own = '-'
+        if unit is None or unit == own:
+            return shown, own
+        stored = self.current_unit_values.get(var)
+        if stored is not None and stored.original_unit == 'delta_K':
+            return shown, own                                   # Differenzen nur in K
+        convert = (lambda v: float(v)) if unit == '-' else (lambda v: self._si_to_unit(float(v), unit))
+        if isinstance(value, np.ndarray):
+            return np.array([convert(v) if np.isfinite(v) else np.nan for v in value]), unit
+        return convert(value), unit
+
+    def _array_column(self, name: str, solution: dict) -> 'array_table.Column':
+        """Spalte der Tabelle für die Größe `name`: gemeinsame Einheit im Kopf, sonst je Zelle."""
+        elements = self._array_fields[name]
+        shown = {index: self._element_shown(var, solution[var]) for index, var in elements.items()}
+        units = {unit for _, unit in shown.values()}
+        if len(units) != 1:
+            # Elemente mit verschiedenen Einheiten (jedes ist eine eigene Größe): Einheit in der Zelle
+            return array_table.Column(name, "", {index: f"{self._shown_text(value)} {unit}".strip()
+                                                 for index, (value, unit) in shown.items()})
+        unit = units.pop()
+        choices = self._unit_choices(next(iter(elements.values())), unit)
+        chosen = self._array_units.get(name)
+        if chosen in choices and chosen != unit:
+            shown = {index: self._element_shown(var, solution[var], chosen) for index, var in elements.items()}
+            unit = chosen
+        return array_table.Column(name, unit, {index: self._shown_text(value) for index, (value, _) in shown.items()},
+                                  choices)
+
+    def _show_arrays(self, solution: dict):
+        """
+        Größen mit Index (x[1], x[2] ...) als Tabelle im Reiter Arrays: Zeilen = Index, Spalten = Größen,
+        alphabetisch. Der Reiter erscheint nur, wenn es solche Größen gibt; in der Ergebnisliste steht
+        dann ein Verweis. Wunsch des Nutzers 16.12.2026 ("damit hätte man einen besseren Überblick").
+        """
+        fields: Dict[str, Dict[int, str]] = {}
+        for var in solution:
+            parts = indexed_name(var)
+            if parts is not None:
+                fields.setdefault(display_name(parts[0]), {})[parts[1]] = var
+        self._array_fields = fields
+        self._array_units = {name: unit for name, unit in self._array_units.items() if name in fields}
+        if not fields:
+            self.arrays_hint.grid_remove()
+            if self.arrays_tab is not None:
+                if self.tab_view.get() == "Arrays":
+                    self.tab_view.set("Results")
+                # der Karteireiter nimmt seine Fläche nur aus der Anzeige - Tabelle und Fläche selbst entfernen
+                # (ihre Zeichenflächen blieben sonst mit den Farben des alten Erscheinungsbilds bestehen)
+                table, tab = self.array_table, self.arrays_tab
+                self.arrays_tab = self.array_table = None
+                self.tab_view.delete("Arrays")
+                for widget in (table, tab):
+                    try:
+                        widget.destroy()
+                    except tk.TclError:
+                        pass
+            return
+        if self.arrays_tab is None:
+            self.arrays_tab = self.tab_view.insert(1, "Arrays")
+            self.arrays_tab.grid_columnconfigure(0, weight=1)
+            self.arrays_tab.grid_rowconfigure(0, weight=1)
+            self.array_table = array_table.ArrayTable(self.arrays_tab, COLORS, theme_color, on_unit=self.set_array_unit)
+            self.array_table.grid(row=0, column=0, sticky="nsew", padx=5, pady=5)
+        names = sorted(fields, key=name_sort_key)
+        indices = sorted({index for elements in fields.values() for index in elements})
+        self.array_table.show([self._array_column(name, solution) for name in names], indices)
+        count = sum(len(elements) for elements in fields.values())
+        self.arrays_hint.configure(text=f"▸ {len(names)} indexed quantit{'y' if len(names) == 1 else 'ies'} "
+                                        f"({count} values): tab Arrays")
+        self.arrays_hint.grid()
+
+    def show_arrays(self):
+        """Wechselt zum Reiter Arrays (Klick auf den Verweis in der Ergebnisliste)."""
+        if self.arrays_tab is not None:
+            self.tab_view.set("Arrays")
+
+    def set_array_unit(self, name: str, unit: str):
+        """Andere Einheit für eine Spalte der Tabelle (Klick auf den Spaltenkopf): alle Elemente der Größe."""
+        solution = (self._last_results_args or ({},))[0] or {}
+        if self.array_table is None or name not in self._array_fields:
+            return
+        self._array_units[name] = unit
+        self.array_table.update_column(self._array_column(name, solution))
+
+    def _fit_value_column(self):
+        """
+        Breite der Wertespalte: so breit, wie der längste angezeigte Wert braucht (mindestens 60, höchstens
+        die früher festen 120), für alle Zeilen gleich. Den Rest der Zeile erhält der Name - mit festen 120
+        blieben ihm in der schmalen Liste 38 Pixel, auch wenn der Wert nur "5" hieß (C_pipe[1] ... [3]
+        dreimal "C_pipe"). Nach einer anderen Einheit wird neu gemessen: der Wert wird nie beschnitten.
+        """
+        labels = [label for label in self.value_labels.values() if label.winfo_exists()]
+        if not labels:
+            return
+        try:
+            font = tkfont.Font(font=labels[0]._label.cget("font"))
+            scaling = labels[0]._get_widget_scaling() or 1.0
+            needed = max(font.measure(str(label.cget("text"))) for label in labels) / scaling + 12
+            width = int(min(120, max(60, needed)))
+            for label in labels:
+                if int(label.cget("width")) != width:
+                    label.configure(width=width)
+        except (tk.TclError, AttributeError, ValueError):
+            pass
 
     def _on_unit_changed(self, var: str, new_unit: str):
         """Aktualisiert den angezeigten Wert bei Einheitenänderung."""
@@ -3563,6 +3980,7 @@ class EquationSolverApp(ctk.CTk):
                 new_val = unit_value.to(new_unit)
 
             self.value_labels[var].configure(text=self._value_text(new_val))
+            self._fit_value_column()
         except Exception as e:
             print(f"Unit conversion error for {var}: {e}")
 
@@ -3595,30 +4013,39 @@ class EquationSolverApp(ctk.CTk):
     # === Dialoge ===
 
     def show_settings(self):
-        """Zeigt den Settings Dialog."""
+        """
+        Settings-Dialog: links Schrift und Anzeige-Einheiten (wirken sofort), rechts die Einstellungen
+        des Lösers - Genauigkeit und Zeitlimits (gelten ab dem nächsten Solve, nur für die Sitzung).
+        """
         dialog = ctk.CTkToplevel(self)
         dialog.title("Settings")
-        dialog.geometry("360x520")  # Größer für alle Einheiten-Optionen
+        dialog.geometry("740x560")
         dialog.transient(self)
         dialog.grab_set()
+        columns = ctk.CTkFrame(dialog, fg_color="transparent")
+        columns.pack(fill="both", expand=True)
+        left = ctk.CTkFrame(columns, fg_color="transparent", width=360)
+        left.pack(side="left", fill="both", expand=True)
+        right = ctk.CTkFrame(columns, fg_color="transparent", width=360)
+        right.pack(side="left", fill="both", expand=True, padx=(0, 10))
 
         # Font Size
-        ctk.CTkLabel(dialog, text="Font Size:", font=ctk.CTkFont(size=13)).pack(pady=(15, 5))
+        ctk.CTkLabel(left, text="Font Size:", font=ctk.CTkFont(size=13)).pack(pady=(15, 5))
 
-        font_slider = ctk.CTkSlider(dialog, from_=FONT_SIZE_MIN, to=FONT_SIZE_MAX,
+        font_slider = ctk.CTkSlider(left, from_=FONT_SIZE_MIN, to=FONT_SIZE_MAX,
                                      number_of_steps=(FONT_SIZE_MAX - FONT_SIZE_MIN) // 2,
                                      command=lambda v: self.set_font_size(int(v)))
         font_slider.set(self.font_size)
         font_slider.pack(pady=5, padx=20, fill="x")
 
         # Separator
-        separator = ctk.CTkFrame(dialog, height=2, fg_color=COLORS["bg_frame"])
+        separator = ctk.CTkFrame(left, height=2, fg_color=COLORS["bg_frame"])
         separator.pack(fill="x", padx=20, pady=15)
 
         # Temperature Display Unit
-        ctk.CTkLabel(dialog, text="Temperature Display:", font=ctk.CTkFont(size=13)).pack(pady=(5, 10))
+        ctk.CTkLabel(left, text="Temperature Display:", font=ctk.CTkFont(size=13)).pack(pady=(5, 10))
 
-        temp_unit_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        temp_unit_frame = ctk.CTkFrame(left, fg_color="transparent")
         temp_unit_frame.pack(padx=20, anchor="w")
 
         temp_radio_k = ctk.CTkRadioButton(
@@ -3642,7 +4069,7 @@ class EquationSolverApp(ctk.CTk):
         temp_radio_c.pack(side="left")
 
         ctk.CTkLabel(
-            dialog,
+            left,
             text="Default unit for temperature results\n(can still be changed per variable)",
             font=ctk.CTkFont(size=10),
             text_color=COLORS["text_dim"],
@@ -3650,13 +4077,13 @@ class EquationSolverApp(ctk.CTk):
         ).pack(padx=40, anchor="w", pady=(2, 0))
 
         # Separator
-        separator2 = ctk.CTkFrame(dialog, height=2, fg_color=COLORS["bg_frame"])
+        separator2 = ctk.CTkFrame(left, height=2, fg_color=COLORS["bg_frame"])
         separator2.pack(fill="x", padx=20, pady=15)
 
         # Pressure Display Unit
-        ctk.CTkLabel(dialog, text="Pressure Display:", font=ctk.CTkFont(size=13)).pack(pady=(5, 10))
+        ctk.CTkLabel(left, text="Pressure Display:", font=ctk.CTkFont(size=13)).pack(pady=(5, 10))
 
-        pressure_unit_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        pressure_unit_frame = ctk.CTkFrame(left, fg_color="transparent")
         pressure_unit_frame.pack(padx=20, anchor="w")
 
         ctk.CTkRadioButton(
@@ -3670,9 +4097,9 @@ class EquationSolverApp(ctk.CTk):
         ).pack(side="left")
 
         # Energy Display Unit
-        ctk.CTkLabel(dialog, text="Energy Display:", font=ctk.CTkFont(size=13)).pack(pady=(15, 10))
+        ctk.CTkLabel(left, text="Energy Display:", font=ctk.CTkFont(size=13)).pack(pady=(15, 10))
 
-        energy_unit_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        energy_unit_frame = ctk.CTkFrame(left, fg_color="transparent")
         energy_unit_frame.pack(padx=20, anchor="w")
 
         ctk.CTkRadioButton(
@@ -3686,9 +4113,9 @@ class EquationSolverApp(ctk.CTk):
         ).pack(side="left")
 
         # Power Display Unit
-        ctk.CTkLabel(dialog, text="Power Display:", font=ctk.CTkFont(size=13)).pack(pady=(15, 10))
+        ctk.CTkLabel(left, text="Power Display:", font=ctk.CTkFont(size=13)).pack(pady=(15, 10))
 
-        power_unit_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        power_unit_frame = ctk.CTkFrame(left, fg_color="transparent")
         power_unit_frame.pack(padx=20, anchor="w")
 
         ctk.CTkRadioButton(
@@ -3701,8 +4128,64 @@ class EquationSolverApp(ctk.CTk):
             value="kW", font=ctk.CTkFont(size=12), fg_color=COLORS["accent"]
         ).pack(side="left")
 
+        # --- Solver: Genauigkeit und Zeitlimits ---
+        ctk.CTkLabel(right, text="Solver:", font=ctk.CTkFont(size=13)).pack(pady=(15, 10))
+        table = ctk.CTkFrame(right, fg_color="transparent")
+        table.pack(padx=20, anchor="w")
+        note = ctk.CTkLabel(right, text=SOLVER_SETTINGS_NOTE, font=ctk.CTkFont(size=10),
+                            text_color=COLORS["text_dim"], justify="left", wraplength=310)
+        entries = {}
+
+        def shown_value(key):
+            return f"{solver_setting(key):g}"
+
+        def apply_entry(key):
+            """Übernimmt die Eingabe; eine unzulässige bleibt rot stehen, der bisherige Wert gilt weiter."""
+            if not entries[key].winfo_exists():
+                return
+            error = set_solver_setting(key, entries[key].get())
+            entries[key].configure(text_color=COLORS["error"] if error else COLORS["text"])
+            note.configure(text=error or SOLVER_SETTINGS_NOTE,
+                           text_color=COLORS["error"] if error else COLORS["text_dim"])
+            if not error:
+                entries[key].delete(0, "end")
+                entries[key].insert(0, shown_value(key))
+
+        def defaults():
+            reset_solver_settings()
+            for key, entry in entries.items():
+                entry.delete(0, "end")
+                entry.insert(0, shown_value(key))
+                entry.configure(text_color=COLORS["text"])
+            note.configure(text=SOLVER_SETTINGS_NOTE, text_color=COLORS["text_dim"])
+
+        for index, (key, label, _, _, (low, high), default, unit) in enumerate(solver_setting_rows()):
+            ctk.CTkLabel(table, text=f"{label}:", font=ctk.CTkFont(size=12), anchor="w").grid(
+                row=2 * index, column=0, sticky="w", padx=(0, 10), pady=(6, 0))
+            entry = ctk.CTkEntry(table, width=90)
+            entry.insert(0, shown_value(key))
+            entry.grid(row=2 * index, column=1, pady=(6, 0))
+            entry.bind("<Return>", lambda event, k=key: apply_entry(k))
+            entry.bind("<FocusOut>", lambda event, k=key: apply_entry(k))
+            entries[key] = entry
+            ctk.CTkLabel(table, text=unit, font=ctk.CTkFont(size=12)).grid(row=2 * index, column=2, padx=(6, 0),
+                                                                           pady=(6, 0))
+            ctk.CTkLabel(table, text=f"default {default:g}, allowed {low:g} ... {high:g}",
+                         font=ctk.CTkFont(size=10), text_color=COLORS["text_dim"], anchor="w").grid(
+                row=2 * index + 1, column=0, columnspan=3, sticky="w")
+        dialog.solver_entries = entries              # für Tests
+        ctk.CTkButton(right, text="Defaults", width=90, fg_color=COLORS["bg_frame"], text_color=COLORS["text"],
+                      command=defaults).pack(padx=20, pady=(12, 8), anchor="w")
+        note.pack(padx=20, anchor="w", pady=(4, 0))
+
+        def close():
+            for key in entries:                      # eine noch nicht bestätigte Eingabe übernehmen
+                apply_entry(key)
+            dialog.destroy()
+
+        dialog.protocol("WM_DELETE_WINDOW", close)
         # Close Button
-        ctk.CTkButton(dialog, text="Close", command=dialog.destroy).pack(pady=20)
+        ctk.CTkButton(dialog, text="Close", command=close).pack(pady=(8, 16))
 
     def show_initial_values_dialog(self):
         """Zeigt Dialog für manuelle Startwerte mit Einheiten-Anzeige."""
@@ -4131,8 +4614,12 @@ class EquationSolverApp(ctk.CTk):
         text.configure(state="disabled")
 
     def _insert_example(self):
-        """Fügt ein Beispiel ein."""
-        if self._solving:
+        """
+        Ersetzt das Blatt durch das Beispielblatt - bei ungespeicherten Gleichungen nach Rückfrage.
+        Das Beispiel ist ein neues Blatt ohne Dateinamen: Save überschriebe sonst die zuvor
+        geöffnete Datei mit dem Beispiel.
+        """
+        if self._solving or not self._confirm_discard("example"):
             return
         if THERMO_AVAILABLE:
             example = '''"HVAC Equation Solver - Example"
@@ -4263,6 +4750,19 @@ F_cross = CorrectionFactor(crossflow_unmixed, NTU=NTU, C=C_star)
 {View factor from the floor to the ceiling of a room 5 m x 4 m, height 2.6 m}
 phi_fc = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
 
+{--- Example 10: Pipe network - indexed quantities, FOR and a function of the sheet ---}
+{Pressure drop dp = C*V_dot^2 with the direction of the flow; branch 3 flows backwards}
+FUNCTION dp_branch(C, V) = C*V^2*sign(V)
+C_pipe[1..3] = [25 312.5 39.06] Pa/(m^3/h)^2
+C_fit[1..3] = 5 Pa/(m^3/h)^2             {fittings: one value for all three branches}
+V_net[1..3] = [1 0.5 -0.5] m^3/h
+FOR i = 1:3
+    C_net[i] = C_pipe[i] + C_fit[i]
+    dp_net[i] = dp_branch(C_net[i], V_net[i])
+END
+dp_sum = dp_net[1] + dp_net[2] ...       "a line continues after three dots"
+         + dp_net[3]
+
 "Press F5 to solve. Help > Function Reference describes all functions."
 '''
         else:
@@ -4284,8 +4784,11 @@ alpha + beta = 90
 '''
         self.equations_text.delete("1.0", "end")
         self.equations_text.insert("1.0", example)
+        self.equations_text._textbox.edit_modified(False)    # das Beispiel selbst ist nichts Ungespeichertes
         self.clear_results()
         self._clear_last_solution()
+        self.current_file = None
+        self._update_file_label()
 
 
 def main():

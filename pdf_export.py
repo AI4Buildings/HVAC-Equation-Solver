@@ -42,6 +42,7 @@ COLORS = {
     "dim": "#5b6470",
     "rule": "#9aa3af",
     "success": "#15803d",
+    "comment": "#1d4ed8",    # Kommentare im Gleichungsteil (blau wie im Editor)
     "warning": "#b45309",
     "error": "#b91c1c",
     "info": "#1d4ed8",
@@ -80,10 +81,14 @@ class Paragraph:
 
 @dataclass
 class Code:
-    """Text des Blatts mit Zeilennummern (die Meldungen nennen "Zeile n"). Lange Zeilen werden
-    umbrochen; die Fortsetzung trägt keine Nummer."""
+    """Text des Blatts, mit oder ohne Zeilennummern (die Meldungen nennen "Zeile n"). Lange Zeilen
+    werden umbrochen; die Fortsetzung trägt statt einer Nummer die Marke ↪.
+    comments: je Zeichen von text True, wenn es zu einem Kommentar gehört - Kommentare erscheinen
+    in blauer Schrift wie im Editor (None: alles in Textfarbe)."""
     text: str
     first_line: int = 1
+    line_numbers: bool = True
+    comments: Optional[List[bool]] = None
 
 
 @dataclass
@@ -164,24 +169,55 @@ def wrap_text(text: str, family: str, size: float, max_width: float, bold: bool 
     return lines
 
 
-def wrap_code(line: str, width: int, continuation_indent: int = 4) -> List[str]:
-    """Bricht eine Zeile in Festbreitenschrift nach `width` Zeichen um, möglichst an einem
-    Leerzeichen im letzten Teil der Zeile. Fortsetzungen sind eingerückt."""
-    line = printable(line)
+def wrap_code_marked(line: str, marks: Optional[List[bool]], width: int,
+                     continuation_indent: int = 4) -> List[tuple]:
+    """Wie wrap_code, je Teil aber (Text, Marken): marks nennt je Zeichen von line, ob es
+    hervorgehoben wird (Kommentar); die Marken wandern beim Umbrechen mit ihren Zeichen mit."""
+    chars, flags = [], []
+    for index, char in enumerate(line):
+        shown = printable(char)
+        chars.append(shown)
+        flags += [bool(marks[index]) if marks is not None and index < len(marks) else False] * len(shown)
+    line = "".join(chars)
     if len(line) <= width:
-        return [line]
+        return [(line, flags)]
     parts, first = [], True
     while line:
         room = width if first else width - continuation_indent
         if len(line) <= room:
-            piece, line = line, ""
+            piece, piece_flags, line, flags = line, flags, "", []
         else:
             cut = line.rfind(" ", room // 2, room + 1)
             cut = cut if cut > 0 else room
-            piece, line = line[:cut], line[cut:].lstrip(" ")
-        parts.append(piece if first else " " * continuation_indent + piece)
+            rest = line[cut:].lstrip(" ")
+            piece, piece_flags = line[:cut], flags[:cut]
+            line, flags = rest, flags[len(flags) - len(rest):]
+        if first:
+            parts.append((piece, piece_flags))
+        else:
+            parts.append((" " * continuation_indent + piece, [False] * continuation_indent + piece_flags))
         first = False
     return parts
+
+
+def wrap_code(line: str, width: int, continuation_indent: int = 4) -> List[str]:
+    """Bricht eine Zeile in Festbreitenschrift nach `width` Zeichen um, möglichst an einem
+    Leerzeichen im letzten Teil der Zeile. Fortsetzungen sind eingerückt."""
+    return [text for text, _ in wrap_code_marked(line, None, width, continuation_indent)]
+
+
+def marked_runs(text: str, flags: List[bool]) -> List[tuple]:
+    """Zerlegt eine Zeile in Stücke gleicher Marke: [(Spalte, Text, markiert)], ohne Leerzeichen
+    an den Rändern der Stücke (die Spalte zählt sie mit) und ohne leere Stücke."""
+    runs, start = [], 0
+    for index in range(1, len(text) + 1):
+        if index == len(text) or flags[index] != flags[start]:
+            piece = text[start:index]
+            stripped = piece.strip(" ")
+            if stripped:
+                runs.append((start + len(piece) - len(piece.lstrip(" ")), stripped, flags[start]))
+            start = index
+    return runs
 
 
 # --- Seiten setzen ---------------------------------------------------------------------------
@@ -261,19 +297,32 @@ def _paragraph(flow: _Flow, block: Paragraph):
 
 def _code(flow: _Flow, block: Code):
     lines = block.text.split("\n")
+    marks, offset = [], 0                       # Kommentar-Marken je Zeile
+    for line in lines:
+        marks.append(block.comments[offset:offset + len(line)] if block.comments is not None else None)
+        offset += len(line) + 1
     while lines and not lines[-1].strip():      # Leerzeilen am Ende des Blatts
         lines.pop()
     width = char_width(CODE_SIZE)
-    digits = max(3, len(str(block.first_line + len(lines) - 1)))
-    x_number = LEFT + digits * width
-    x_code = x_number + 2 * width
+    if block.line_numbers:
+        digits = max(3, len(str(block.first_line + len(lines) - 1)))
+        x_number = LEFT + digits * width
+        x_code = x_number + 2 * width
+    else:
+        x_number, x_code = None, LEFT           # die Marke ↪ steht dann im Einzug der Fortsetzung
     columns = int((RIGHT - x_code) / width)
     for number, source in enumerate(lines, start=block.first_line):
-        for index, text in enumerate(wrap_code(source, columns)):
+        for index, (text, flags) in enumerate(wrap_code_marked(source, marks[number - block.first_line], columns)):
             flow.room(CODE_SIZE * LEADING)
-            flow.text(x_number, str(number) if index == 0 else CONTINUATION, CODE_SIZE, MONO, "dim",
-                      align="right")
-            flow.text(x_code, text.rstrip(), CODE_SIZE, MONO)
+            if x_number is not None:
+                flow.text(x_number, str(number) if index == 0 else CONTINUATION, CODE_SIZE, MONO, "dim",
+                          align="right")
+            elif index:
+                flow.text(x_code, CONTINUATION, CODE_SIZE, MONO, "dim")
+            for column, piece, comment in marked_runs(text, flags):
+                # Lage aus der gemessenen Breite des Texts davor (auch bei Zeichen, die der Schrift fehlen)
+                x = x_code + (text_width(text[:column], MONO, CODE_SIZE) if column else 0.0)
+                flow.text(x, piece, CODE_SIZE, MONO, "comment" if comment else "text")
             flow.y -= CODE_SIZE * LEADING
 
 
@@ -501,6 +550,26 @@ if __name__ == "__main__":
           and "".join(part.split(" ", 1)[1].strip() for part in flat[long_line[0]:long_line[0] + 4]
                       if part.startswith(("6 ", CONTINUATION))).replace(" ", "")
           == sheet.split("\n")[5].replace(" ", ""))
+    # ohne Zeilennummern, Kommentare hervorgehoben (die Marken kommen vom Aufrufer)
+    marked = 'a = 1 "eins"\n{zwei}\nb = ' + "a + " * 40 + "a {drei " + "und noch mehr " * 8 + "}"
+    in_comment = [False] * len(marked)
+    for begin, end in ((6, 12), (13, 19), (marked.index("{drei"), len(marked))):
+        in_comment[begin:end] = [True] * (end - begin)
+    plain = layout([Code(marked, line_numbers=False, comments=in_comment)])[0]
+    texts = [(command[3], command[6]) for command in plain if command[0] == "text"]
+    check("Ohne Zeilennummern: Text am linken Rand, Fortsetzung mit Marke im Einzug",
+          min(command[1] for command in plain) == LEFT and (CONTINUATION, "dim") in texts
+          and not any(text.isdigit() for text, _ in texts), str(texts[:6]))
+    check("Kommentare als eigene Stücke in der Farbe 'comment', auch über den Umbruch hinweg",
+          texts[:3] == [("a = 1", "text"), ('"eins"', "comment"), ("{zwei}", "comment")]
+          and "".join(text for text, color in texts if color == "comment").replace(" ", "")
+          == ('"eins"{zwei}' + marked[marked.index("{drei"):]).replace(" ", "")
+          and "".join(text for text, color in texts if color == "text").replace(" ", "")
+          == ("a=1b=" + "a+" * 40 + "a"), str(texts))
+    check("wrap_code_marked: Marken wandern mit den Zeichen, wrap_code liefert denselben Text",
+          all(len(text) == len(flags) for text, flags in wrap_code_marked(marked.split("\n")[2], in_comment[20:], 60))
+          and [text for text, _ in wrap_code_marked("x" * 150, None, 60)] == wrap_code("x" * 150, 60)
+          and marked_runs("ab  cd", [False, False, False, True, True, True]) == [(0, "ab", False), (4, "cd", True)])
     check("ⓘ wird als (i) geschrieben (fehlt in der Schrift)", any("(i) Hinweis" in line for line in flat)
           and not any("ⓘ" in line for line in flat))
     check("Fließtext umbrochen: jede Zeile passt in den Satzspiegel",

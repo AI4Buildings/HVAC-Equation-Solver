@@ -562,7 +562,7 @@ s_, sol, msg = solve_system(eqs, variables, constants=consts, original_equations
 check("Adiabate Fläche (Q_3 = 0) im Radiositätsnetz", s_ and abs(sol['T_3'] - 942.4379) < 1e-3, msg)
 
 # Positivliste der Ausdrucksformen: Listen, Indizes, Vergleiche, Attributzugriff gemeldet
-for text, fragment in (("y = 2*[1, 2, 4]", "Wertelisten"), ("x = 2\ny = x[1]", "Indizes"),
+for text, fragment in (("y = 2*[1, 2, 4]", "Wertelisten"), ("x = 2\ny = x[k]", "ist keine ganze Zahl"),
                        ("y = ().__class__", "Punkt-Zugriff"), ("y = 3 > 2", "Vergleiche"),
                        ("a = 2\nb = a and 3", "Logische Verknüpfungen")):
     check(f"Nicht unterstützter Ausdruck gemeldet: {text!r}", fragment in parse_error(text), parse_error(text))
@@ -846,7 +846,7 @@ for text, needle in [("x = [1,5 2,5 3,5]", "Dezimalkomma"),
                      ("x = [1 a 3]", "'a' ist keine Zahl"),
                      ("x = [1\n2\n3] kg\n\ny = x*", "Zeile 5"),
                      ("m = 1 [kg/s]", "Einheiten ohne Klammern"),
-                     ("y = a[1]", "Indizes")]:
+                     ("y = a[1.5]", "ist keine ganze Zahl")]:
     try:
         parse_equations(text)
         check(f"Werteliste-Fehler {text!r}", False, "kein Fehler")
@@ -1502,7 +1502,7 @@ check("IG:C8H18,isooctane, IG:H2O(L), IG:ZnSO4(a'): ein Argument, keine Variable
       and _units.get('h_a') == 'J/kg',
       f"{variables} {msg} {_units}")
 check("Zeile mit '=' nur im Aufruf (Fortsetzung ohne Klammer) wird gemeldet, nicht still verworfen",
-      "geht nur in einer offenen Klammer" in parse_error("a = 1\nb = a + 2\n  + enthalpy(water, T=a, p=1e5)"),
+      "oder in einer offenen Klammer" in parse_error("a = 1\nb = a + 2\n  + enthalpy(water, T=a, p=1e5)"),
       parse_error("a = 1\nb = a + 2\n  + enthalpy(water, T=a, p=1e5)"))
 eqs, variables, consts, _, orig, _ = parse_equations(
     "T_1 = 300 K\np_1 = 1 bar\np_2 = 10 bar\ns_1 = entropy(IG:N2, T=T_1, p=p_1)\n"
@@ -2417,6 +2417,312 @@ eqs, variables, consts, _, _orig, _ = parse_equations(_text)
 check("Zeilennummern mit Konstanten (Originalzeile wird wiedergefunden)", sorted(_source_line_numbers(_orig, _text).values()) == [2, 3])
 check("Hilfetabelle der Konstanten: Zeilen <= 70 Zeichen", all(len(line) <= 70 for line in _pc.table_lines(70))
       and len(_pc.table_lines(70)) == len(_pc.CONSTANTS))
+
+# ---------------------------------------------------------------------------
+# sign(x) und Fortsetzungszeichen '...' (Issues #1 und #4, Dezember 2026)
+# ---------------------------------------------------------------------------
+print("\n=== sign(x), Fortsetzungszeichen ... ===")
+from parser import sign_function, join_continuations, comment_mask
+from parser import parse_optimization as _parse_opt
+check("sign: -1, 0, 1 (auch -0.0 und sehr kleine Werte)",
+      [sign_function(v) for v in (-3.5, -1e-300, 0.0, -0.0, 1e-300, 7)] == [-1.0, -1.0, 0.0, 0.0, 1.0, 1.0])
+check("sign: elementweise, NaN bleibt NaN, komplex ist ungültig",
+      np.array_equal(sign_function(np.array([-2.0, 0.0, 5.0])), [-1.0, 0.0, 1.0])
+      and np.isnan(sign_function(float('nan'))) and np.isnan(sign_function(1 + 2j))
+      and np.isnan(sign_function(np.array([1.0, np.nan]))[1]))
+_, _, consts, _, _, _ = parse_equations("y = sign(-3)\nz = 2*sign(0.5) + sign(0)")
+check("sign einer Zahl ist eine Vorgabe", consts.get('y') == -1.0 and consts.get('z') == 2.0, str(consts))
+ok, sol, msg = _solve_text("x = -2:1:2\ny = sign(x)\nw = sign(x)*x^2")
+check("sign in einer Parameterstudie", ok and np.array_equal(sol['y'], [-1, -1, 0, 1, 1])
+      and np.array_equal(sol['w'], [-4, -1, 0, 1, 4]), msg)
+# Druckverlust mit Strömungsrichtung: dp = C*V^2*sign(V); Umkehrung V = sign(dp)*sqrt(|dp|/C)
+for _dp in (-22.5, 22.5, -1e-3, 4e5):
+    ok, sol, msg = _solve_text(f"C = 2.5\ndp = {_dp}\ndp = C*V^2*sign(V)")
+    _ref = np.sign(_dp) * np.sqrt(abs(_dp) / 2.5)
+    check(f"Umkehrung dp = C*V^2*sign(V) mit dp = {_dp:g}", ok and abs(sol['V'] - _ref) <= 1e-9 * abs(_ref), f"{sol.get('V')} {_ref} {msg}")
+_text = "C = 2.5 Pa/(m^3/h)^2\nV_dot = -3 m^3/h\ndp = C*V_dot^2*sign(V_dot)\ns = sign(V_dot)"
+eqs, variables, consts, _, _orig, _uv = parse_equations(_text)
+ok, sol, msg = solve_system(eqs, variables, constants=consts, original_equations=_orig)
+_known = {k: u.calc_unit for k, u in _uv.items() if u.calc_unit}
+_units_ = propagate_all_units_complete(_orig, _known)
+check("sign mit Einheiten: Wert in SI, Ergebnis dimensionslos, Produkt behält die Einheit",
+      ok and abs(sol['dp'] + 22.5) < 1e-9 and sol['s'] == -1.0 and _units_.get('s') == ''
+      and _units_.get('dp') in ('Pa', 'bar')
+      and not _check_units({**consts, **sol}, _orig, _known), f"{sol} {_units_} {msg}")
+eqs, variables, consts, _, _orig, _uv = parse_equations("V = 3 m^3/h\ny = V + sign(V)")
+ok, sol, msg = solve_system(eqs, variables, constants=consts, original_equations=_orig)
+_w = _check_units({**consts, **sol}, _orig, {k: u.calc_unit for k, u in _uv.items() if u.calc_unit})
+check("sign(V) in einer Summe mit V: Einheitenwarnung (sign ist eine Zahl)", len(_w) == 1 and 'dimensionslos' in _w[0].explanation,
+      str([w.explanation for w in _w]))
+check("SIGN(x): Meldung mit der richtigen Schreibweise", "sign(...)" in parse_error("x = 3\ny = SIGN(x)"))
+check("sign(x, 2): genau ein Argument", "genau 1 Argument" in parse_error("x = 3\ny = sign(x, 2)"))
+ok, sol, msg = _solve_text("sign = -1\ny = 3*sign\nz = sign(y)")
+check("sign als Name einer Größe neben der Funktion", ok and sol['y'] == -3 and sol['z'] == -1 and display_name('_kw_sign') == 'sign', msg)
+
+# Fortsetzungszeichen
+_text = 'a = 2\nb = 3 "weiter ..."\ny = a + ...   "erster Teil"\n    b      {zweiter Teil}\nz = 2*y {...}\n'
+_joined = join_continuations(_text)
+check("...: Fortsetzung rückt in die erste Zeile, Zeilenzahl bleibt, Kommentare bleiben",
+      _joined.split('\n') == ['a = 2', 'b = 3 "weiter ..."', 'y = a +    "erster Teil" b      {zweiter Teil}', '', 'z = 2*y {...}', ''],
+      repr(_joined))
+check("...: zweimal angewendet ändert nichts; ohne Zeichen unverändert",
+      join_continuations(_joined) == _joined and join_continuations("a = 1\nb = a") == "a = 1\nb = a")
+ok, sol, msg = _solve_text(_text)
+check("...: Gleichung über zwei Zeilen", ok and sol['y'] == 5 and sol['z'] == 10, msg)
+_orig = parse_equations(_text)[4]
+check("...: die Gleichung für Anzeige und Meldungen enthält das Zeichen nicht", all('...' not in remove_comments(v) for v in _orig.values()),
+      str(list(_orig.values())))
+check("...: Zeilennummern (fortgesetzte Zeile = ihre erste Zeile, danach unverändert)",
+      sorted(_source_line_numbers(_orig, _text).values()) == [3, 5], str(_source_line_numbers(_orig, _text)))
+ok, sol, msg = _solve_text('T_1 = 423.15\np_1 = 5e5\nh_1 = enthalpy(water, ...\n  T=T_1, ...\n  p=p_1)')
+check("...: drei Zeilen in einem Aufruf", ok and abs(sol['h_1'] - enthalpy('water', T=423.15, p=5e5)) < 1e-6, msg)
+ok, sol, msg = _solve_text('a = 2\ny = a + ... {Kommentar\nnoch Kommentar} 5\nz = y')
+check("...: Kommentar über das Zeilenende hinaus", ok and sol['y'] == 7 and sol['z'] == 7, msg)
+ok, sol, msg = _solve_text('a = 2 "siehe oben ..."\ny = a {und so weiter ...}\nz = y')
+check("...: drei Punkte in einem Kommentar sind Text", ok and sol['z'] == 2, msg)
+_, _, _, sweeps, _, _ = parse_equations('T = [1 2 ...\n 3 4] K\ny = 2*T')
+check("...: Werteliste über zwei Zeilen", np.array_equal(sweeps['T'], [1, 2, 3, 4]))
+_goal = _parse_opt('y = (x - 2)^2 + 1\nMINIMIZE y ...\n  VARY x = 0 .. 5')
+check("...: Anweisung MINIMIZE über zwei Zeilen (die Grenzen a .. b bleiben)",
+      len(_goal) == 1 and _goal[0].names == ['x'] and len(parse_equations('y = (x - 2)^2 + 1\nMINIMIZE y ...\n  VARY x = 0 .. 5')[0]) == 1,
+      str(_goal))
+ok, sol, msg = _solve_text("EQUILIBRIUM T=1000 K, p=1 bar ...\n IN IG:H2 = 1 mol, IG:O2 = 0.5 mol ...\n OUT IG:H2O = a, IG:H2 = b, IG:O2 = c")
+check("...: Anweisung EQUILIBRIUM", ok and 0.999 < sol['a'] < 1, msg)
+check("...: Fehler in der fortgesetzten Gleichung nennt ihre erste Zeile",
+      parse_error('a = 2\n\ny = a + ...\n   foo(3)\nb = 1').startswith("Zeile 3:"), parse_error('a = 2\n\ny = a + ...\n   foo(3)\nb = 1'))
+check("...: Fehler nach einer Fortsetzung behält seine Zeile",
+      parse_error('a = 2\ny = a + ...\n   3\nb = 1\nc = foo(b)').startswith("Zeile 5:"), parse_error('a = 2\ny = a + ...\n   3\nb = 1\nc = foo(b)'))
+check("...: am Ende der letzten Zeile -> Meldung", "steht nur am Zeilenende" in parse_error('a = 2\ny = a + ...'), parse_error('a = 2\ny = a + ...'))
+check("...: mitten in der Zeile -> Meldung", "steht nur am Zeilenende" in parse_error('a = 2\ny = a + ... 3'), parse_error('a = 2\ny = a + ... 3'))
+check("Zeile endet mit Operator: Hinweis nennt '...' und die Klammer",
+      "'...' am Zeilenende" in parse_error("a = 1\nb = 2\ny = a + b +\n    a*b"))
+_mask = comment_mask('a = 1 "x" {y {z}} b } {offen')
+check("comment_mask: beide Kommentararten, verschachtelt; ein offener Kommentar ist Code",
+      ''.join('K' if m else '.' for m in _mask) == '......KKK.KKKKKKK...K.......', ''.join('K' if m else '.' for m in _mask))
+check("comment_mask passt zu remove_comments (gleiche Zeichen bleiben)",
+      all(''.join(c for c, m in zip(t, comment_mask(t)) if not m or c == '\n') == remove_comments(t)
+          for t in ('a = 1 "x" {y {z}} b', '{Rohr 1/2" }\nd = 15\n{Rohr 3/4" }\ne = 2', 'x = 1 {a\nb} y "c\nd" z', 'q = 2 {offen\nr = 3')))
+
+# ---------------------------------------------------------------------------
+# Felder: Größen mit Index, Feld-Zuweisung, FOR ... END (Issue #1, Dezember 2026)
+# ---------------------------------------------------------------------------
+print("\n=== Größen mit Index, Feld-Zuweisung, FOR ===")
+from parser import expand_fields, prepare_sheet, mangle_keywords as _mangle, unmangle as _unmangle
+check("x[3] ist ein Name: intern ein Bezeichner, angezeigt wieder mit Index (auch lambda[2], cp[1])",
+      _mangle("x[3] = 2*y[ 12 ] + lambda[2]*cp[1]") == "_ix_3_x = 2*_ix_12_y + _ix_2_lambda*_ix_1_cp"
+      and _unmangle("_ix_3_x = 2*_ix_12_y + _ix_2_lambda*_ix_1_cp") == "x[3] = 2*y[12] + lambda[2]*cp[1]"
+      and display_name('_ix_3_V_dot') == 'V_dot[3]' and _mangle("T = [1 2 3] °C") == "T = [1 2 3] °C")
+ok, sol, msg = _solve_text("V[1] = 3\nC[2] = 4\nC[3] = 1\n0 = V[1] - V[2] - V[3]\nC[2]*V[2]^2 = C[3]*V[3]^2")
+check("Elemente als Unbekannte (Knoten und Masche): V[2] = 1, V[3] = 2",
+      ok and abs(sol['_ix_2_V'] - 1) < 1e-9 and abs(sol['_ix_3_V'] - 2) < 1e-9, f"{sol} {msg}")
+_text = "a = 1\nC[1..3] = [25 312.5 39.06] Pa\nb = 2"
+_new, _origin = expand_fields(_text)
+check("Feld-Zuweisung: eine Zeile je Element am Ende, die Quellzeile wird leer, die Zeilenzahl davor bleibt",
+      _new.split('\n') == ['a = 1', '', 'b = 2', 'C[1] = 25 Pa', 'C[2] = 312.5 Pa', 'C[3] = 39.06 Pa']
+      and _origin == {4: (2, 'C[1]'), 5: (2, 'C[2]'), 6: (2, 'C[3]')}, f"{_new!r} {_origin}")
+check("Zweimal angewendet ändert nichts; Blatt ohne Felder und Wertelisten unverändert",
+      expand_fields(_new) == (_new, {}) and expand_fields("T = [1 2 3] °C\ny = 2*T") == ("T = [1 2 3] °C\ny = 2*T", {})
+      and expand_fields("x[1] = 2\ny = x[1] {x[k]}") == ("x[1] = 2\ny = x[1] {x[k]}", {}))
+_, _, consts, sweeps, _, _uv = parse_equations("C[1..3] = [25 312.5 39.06] Pa/(m^3/h)^2\nT[1..2] = [20 30] °C\nz[1..2] = 0")
+check("Feld-Zuweisung: Vorgaben je Element mit Einheit (auch °C elementweise), keine Parameterstudie",
+      not sweeps and abs(consts['_ix_2_C'] - 312.5 * 3600 ** 2) < 1e-3 and abs(consts['_ix_2_T'] - 303.15) < 1e-12
+      and consts['_ix_1_z'] == 0 and _uv['_ix_3_C'].original_unit == 'Pa/(m^3/h)^2', str(consts))
+_, _, consts, sweeps, _, _ = parse_equations("T = [20 30 40] °C\ny[1] = 2")
+check("Werteliste ohne Index bleibt eine Parameterstudie", list(sweeps) == ['T'] and consts == {'_ix_1_y': 2.0})
+ok, sol, msg = _solve_text("N = 5\nT[1] = 293.15\ndT = 2.5\nFOR i = 1:N-1\n    T[i+1] = T[i] + dT\nEND\nT_end = T[N]")
+check("FOR mit Grenze aus einer Vorgabe und Rechnung im Index (Kette)",
+      ok and abs(sol['T_end'] - 303.15) < 1e-9 and abs(sol['_ix_3_T'] - 298.15) < 1e-9, f"{sol} {msg}")
+ok, sol, msg = _solve_text("FOR i = 1:2\n  FOR j = 1:3\n    a[3*(i-1)+j] = i*10 + j\n  END\nEND\ns = a[1] + a[6]")
+check("Verschachtelte Schleifen, Laufvariable als Zahl in der Gleichung", ok and sol['s'] == 34 and sol['_ix_4_a'] == 21, f"{sol} {msg}")
+ok, sol, msg = _solve_text("x[5] = 1\nFOR i = 4:-1:1\n x[i] = 2*x[i+1]\nENDFOR")
+check("Schrittweite rückwärts; ENDFOR wie END", ok and sol['_ix_1_x'] == 16, f"{sol} {msg}")
+ok, sol, msg = _solve_text("p = 1:3\nFOR i = 1:2\n y[i] = i*p\nEND")
+check("Schleife in einer Parameterstudie", ok and np.array_equal(sol['_ix_2_y'], [2, 4, 6]), msg)
+# Druckverlust eines Netzes mit Rückströmung: unabhängige Rechnung dp = C*V^2*sign(V)
+_C, _V = [25.0, 312.5, 39.06], [1.0, 0.5, -0.5]
+ok, sol, msg = _solve_text("C_R[1..3] = [25 312.5 39.06]\nC_E[1..3] = 0\nV[1..3] = [1 0.5 -0.5]\n"
+                           "FOR i = 1:3\n  C[i] = C_R[i] + C_E[i]\n  dp[i] = C[i]*V[i]^2*sign(V[i])\nEND\ndp_ges = dp[1] + dp[2] + dp[3]")
+check("Netz aus drei Strängen: dp je Strang und Summe",
+      ok and all(abs(sol[f'_ix_{k + 1}_dp'] - c * v * abs(v)) < 1e-12 for k, (c, v) in enumerate(zip(_C, _V)))
+      and abs(sol['dp_ges'] - sum(c * v * abs(v) for c, v in zip(_C, _V))) < 1e-12, f"{sol} {msg}")
+ok, sol, msg = _solve_text("n = 2\nFOR i = 1:n\n eps[i] = Effectiveness(shell_tube_n, NTU=1.5, C=0.5, n=i)\nEND")
+from heat_transfer import Effectiveness as _Effectiveness
+check("Laufvariable ersetzt kein Schlüsselwort eines Aufrufs (n=i bleibt n=)",
+      ok and abs(sol['_ix_2_eps'] - _Effectiveness('shell_tube_n', NTU=1.5, C=0.5, n=2)) < 1e-12, f"{sol} {msg}")
+ok, sol, msg = _solve_text("T[1..4] = [293.15 303.15   {erste zwei}\n  313.15 323.15]\ny = T[4] - T[1]")
+check("Feld-Zuweisung über zwei Zeilen mit Kommentar", ok and abs(sol['y'] - 30) < 1e-9, msg)
+ok, sol, msg = _solve_text("x[1]^2 = 9\nx[2] = 2*x[1]", initial=parse_start_values("{$Startwerte\nx[1] = -1\n$}"))
+check("Startwert für ein Element im Block {$Startwerte ... $}", ok and abs(sol['_ix_1_x'] + 3) < 1e-9, f"{sol} {msg}")
+_goal = _parse_opt("y[1] = (x[2] - 2)^2 + 1\nMINIMIZE y[1] VARY x[2] = 0 .. 5")
+check("MINIMIZE und VARY mit Elementen", len(_goal) == 1 and _goal[0].objective == '_ix_1_y' and _goal[0].names == ['_ix_2_x'], str(_goal))
+ok, sol, msg = _solve_text("EQUILIBRIUM T=1000 K, p=1 bar\n IN IG:H2 = 1 mol, IG:O2 = 0.5 mol\n OUT IG:H2O = n[1], IG:H2 = n[2], IG:O2 = n[3]")
+check("EQUILIBRIUM: Austrittsmengen als Elemente", ok and 0.999 < sol['_ix_1_n'] < 1, msg)
+for _text, _parts in (
+        ("a = 1\n\nFOR i = 1:3\n y[i] = foo(i)\nEND", ("Zeile 4 (i = 1)", "'foo' ist keine Funktion")),
+        ("x = 2\ny = x[k]", ("Zeile 2", "Index von x[k]", "ganzzahlige Vorgaben")),
+        ("FOR i = 1:3\n y[i] = i", ("Zeile 1", "FOR ohne END")), ("y = 1\nEND", ("Zeile 2", "END ohne FOR")),
+        ("FOR m = 1:3\n y[m] = 2\nEND", ("Zeile 1", "m ist ein Einheitenzeichen")),
+        ("i = 0.05\nFOR i = 1:3\n y[i] = 2\nEND", ("Zeile 2", "i ist im Blatt eine Größe (Zeile 1)")),
+        ("FOR i = 1:2\n FOR i = 1:2\n  y[i] = 2\n END\nEND", ("Zeile 2", "gehört schon zur äußeren Schleife")),
+        ("x[1..4] = [1 2 3] m", ("Zeile 1", "x[1..4] hat 4 Elemente, die Liste aber 3 Werte")),
+        ("x[1..3] = [1 2 3]\ny = x[1..3]", ("Zeile 2", "nur links in einer Feld-Zuweisung")),
+        ("T[1,2] = 5", ("Zeile 1", "einen Index")), ("x[-1] = 5", ("Zeile 1", "negativ")),
+        ("x[3..1] = 5", ("Zeile 1", "0 <= a <= b")), ("FOR i = 5:1\n y[i] = 2\nEND", ("Zeile 1", "5:-1:1")),
+        ("FOR i = 1:0.5:3\n y[i] = 2\nEND", ("Zeile 1", "ist keine ganze Zahl")),
+        ("N = 3\nN = 4\ny[N] = 1", ("Zeile 3", "mehrfach mit verschiedenen Werten")),
+        ("FOR i = 1:2\n MINIMIZE y VARY x = 0 .. 1\nEND", ("Zeile 2 (i = 1)", "stehen nicht in einer FOR-Schleife")),
+        ("x[1..2] = [1 2] qm", ("Zeile 1 (x[1])", "Unbekannte Einheit 'qm'")),
+        ("N = 7\ny[N/2] = 1", ("Zeile 2", "7/2 ist keine ganze Zahl"))):
+    _msg = parse_error(_text)
+    check(f"Meldung: {_text.splitlines()[-2 if _text.splitlines()[-1].upper().startswith('END') else -1].strip()}",
+          all(part in _msg for part in _parts), _msg)
+_text = "b = 1\nFOR i = 1:3\n y[i] = a[i] + b\nEND\nc[ 2 ] = ln(-b)"
+eqs, variables, consts, _, _orig, _ = parse_equations(_text)
+_lines = _source_line_numbers(_orig, _text)
+check("Zeilennummern: Gleichungen einer Schleife nennen ihre Zeile im Blatt (einmal), x[ 2 ] wird wiedergefunden",
+      sorted(_lines.values()) == [3, 3, 3, 5]
+      and _format_lines([eq for eq in eqs if '_y' in eq], _lines, _orig) == "Zeile 3", f"{dict(_lines)}")
+eqs, variables, consts, _, _orig, _uv = parse_equations("a[1] = 2 m\nb = 3 kg\ny = a[1] + b")
+ok, sol, msg = solve_system(eqs, variables, constants=consts, original_equations=_orig)
+_w = _check_units({**consts, **sol}, _orig, {k: u.calc_unit for k, u in _uv.items() if u.calc_unit})
+from parser import readable as _readable
+check("Einheitenwarnung mit einem Element: angezeigt mit Index", len(_w) == 1 and 'a[1] in m, b in kg' in _readable(_w[0].explanation),
+      str([_readable(w.explanation) for w in _w]))
+
+# ---------------------------------------------------------------------------
+# Funktionen des Blatts: FUNCTION name(a, b) = Ausdruck (Issue #1, Dezember 2026)
+# ---------------------------------------------------------------------------
+print("\n=== Funktionen des Blatts ===")
+from parser import expand_functions
+_text = 'a = 1 "eins"\nFUNCTION f(x, y) = x^2 + y   {Festlegung}\nz = f(a + 1, 3) + f(2, a)  "Aufruf"\nb = 2'
+check("Festlegung wird Leerzeile (Kommentar bleibt), Aufrufe an Ort und Stelle ersetzt, Zeilenzahl bleibt",
+      expand_functions(_text).split('\n') == ['a = 1 "eins"', '{Festlegung}', 'z = ((a + 1)^2 + 3) + (2^2 + a)  "Aufruf"', 'b = 2'],
+      repr(expand_functions(_text)))
+check("Zweimal angewendet ändert nichts; Blatt ohne Funktionen unverändert",
+      expand_functions(expand_functions(_text)) == expand_functions(_text) and expand_functions("y = sin(30)") == "y = sin(30)")
+ok, sol, msg = _solve_text(_text)
+check("Funktion mit zwei Argumenten, Ausdrücke als Argumente", ok and sol['z'] == (2 ** 2 + 3) + (2 ** 2 + 1), f"{sol} {msg}")
+# Kennlinie mit Fallunterscheidung nach der Nennweite (Polynome je Bereich), unabhängig nachgerechnet
+_kv = """FUNCTION k_v(Pos, DN) = IF(DN, 10, 0.1058*Pos^2 - 0.0638*Pos + 0.0107, ...
+        0.1058*Pos^2 - 0.0638*Pos + 0.0107, ...
+        IF(DN, 15, 0.1905*Pos^2 - 0.1469*Pos + 0.1594, 0.1905*Pos^2 - 0.1469*Pos + 0.1594, 0.5*Pos^2))
+k_1 = k_v(2, 10)
+k_2 = k_v(2.5, 15)
+k_3 = k_v(2, 20)"""
+_, _, consts, _, _, _ = parse_equations(_kv)
+check("Kennlinie mit IF über drei Zeilen (...): Werte je Bereich",
+      abs(consts['k_1'] - (0.1058 * 4 - 0.0638 * 2 + 0.0107)) < 1e-12
+      and abs(consts['k_2'] - (0.1905 * 6.25 - 0.1469 * 2.5 + 0.1594)) < 1e-12 and consts['k_3'] == 2.0, str(consts))
+ok, sol, msg = _solve_text("y = f(g(2)) + g(1)\nFUNCTION f(x) = x^2 + 1\nFUNCTION g(x) = 3*x")
+check("Funktion ruft Funktion; Festlegung darf nach der Verwendung stehen", ok and sol['y'] == 40, f"{sol} {msg}")
+ok, sol, msg = _solve_text("FUNCTION f(x) = x^3 + x\nf(z) = 10")
+check("Umkehraufgabe durch eine Funktion des Blatts", ok and abs(sol['z'] - 2) < 1e-9, f"{sol} {msg}")
+ok, sol, msg = _solve_text("FUNCTION h_w(T, p) = enthalpy(water, T=T, p=p)\nT_1 = 80 °C\nh_1 = h_w(T_1, 2 bar)\nh_2 = h_w(+60 °C, 1e5)")
+check("Stoffwert in der Funktion: Schlüsselwörter T=, p= bleiben; Zahl mit Einheit als Argument",
+      ok and abs(sol['h_1'] - enthalpy('water', T=353.15, p=2e5)) < 1e-6 and abs(sol['h_2'] - enthalpy('water', T=333.15, p=1e5)) < 1e-6, msg)
+from humid_air import HumidAir as _HumidAirFunction
+ok, sol, msg = _solve_text("FUNCTION w_s(w, T) = HumidAir(w, T=T, rh=1, p_tot=1e5) + 0*w\nx = w_s(5, 293.15)")
+check("Erstes Argument eines Stoffwert-Aufrufs ist ein Name, auch wenn ein Parameter so heißt",
+      ok and abs(sol['x'] - _HumidAirFunction('w', T=293.15, rh=1, p_tot=1e5)) < 1e-12, f"{sol} {msg}")
+ok, sol, msg = _solve_text("FUNCTION dp_R(C, V) = C*V^2*sign(V)\nC[1..3] = [1 2 3]\nV[1..3] = [1 -2 3]\nFOR i = 1:3\n dp[i] = dp_R(C[i], V[i])\nEND")
+check("Funktion in einer Schleife mit Elementen", ok and [sol[f'_ix_{k}_dp'] for k in (1, 2, 3)] == [1.0, -8.0, 27.0], f"{sol} {msg}")
+ok, sol, msg = _solve_text("FUNCTION q(a) = 2*a\nq = q(3)\nr = q + 1")
+check("Name zugleich Größe und Funktion des Blatts", ok and sol['q'] == 6 and sol['r'] == 7, f"{sol} {msg}")
+_text = "FUNCTION dp_R(C, V) = C*V^2*sign(V)\nC_1 = 25 Pa/(m^3/h)^2\nV_1 = -2 m^3/h\ndp_1 = dp_R(C_1, V_1)"
+eqs, variables, consts, _, _orig, _uv = parse_equations(_text)
+ok, sol, msg = solve_system(eqs, variables, constants=consts, original_equations=_orig)
+_known = {k: u.calc_unit for k, u in _uv.items() if u.calc_unit}
+check("Einheiten gehen durch die Funktion (Druck), keine Warnung; Zeilennummer der aufrufenden Zeile",
+      ok and abs(sol['dp_1'] + 100) < 1e-9 and propagate_all_units_complete(_orig, _known).get('dp_1') in ('Pa', 'bar')
+      and not _check_units({**consts, **sol}, _orig, _known) and list(_source_line_numbers(_orig, _text).values()) == [4], msg)
+eqs, variables, consts, _, _orig, _uv = parse_equations("FUNCTION s(a, b) = a + b\nL = 2 m\nm = 3 kg\ny = s(L, m)")
+ok, sol, msg = solve_system(eqs, variables, constants=consts, original_equations=_orig)
+check("Einheitenwarnung entsteht auch im eingesetzten Ausdruck",
+      len(_check_units({**consts, **sol}, _orig, {k: u.calc_unit for k, u in _uv.items() if u.calc_unit})) == 1)
+for _text, _parts in (
+        ("FUNCTION f(x, y) = x + y\nz = f(1)", ("Zeile 2", "f() erwartet 2 Argumente: f(x, y)")),
+        ("FUNCTION f(x) = 1 + g(x)\nFUNCTION g(x) = 2*f(x)\nz = f(1)", ("Zeile", "ruft sich selbst auf")),
+        ("FUNCTION sin(x) = x\nz = sin(1)", ("Zeile 1", "sin ist schon eine Funktion des Programms")),
+        ("FUNCTION Enthalpy(x) = x\nz = 1", ("Zeile 1", "schon eine Funktion des Programms")),
+        ("FUNCTION f(x) = x\nFUNCTION f(y) = 2*y\nz = f(1)", ("Zeile 2", "schon in Zeile 1 festgelegt")),
+        ("FUNCTION f x = 2\nz = 1", ("Zeile 1", "FUNCTION name(a, b) = Ausdruck")),
+        ("FUNCTION f(x, x) = 2*x\nz = f(1, 2)", ("Zeile 1", "doppelt")),
+        ("FUNCTION f(x) = y = 2*x\nz = f(1)", ("Zeile 1", "ein Ausdruck, keine Gleichung")),
+        ("FUNCTION f(x) = x + foo(x)\na = 1\nz = f(a)", ("Zeile 3", "'foo' ist keine Funktion")),
+        ("FUNCTION f(x) = 2*x\nz = f(1", ("Zeile 2", "schließende Klammer"))):
+    _msg = parse_error(_text)
+    check(f"Meldung: {_text.splitlines()[-1].strip()} ({_parts[-1][:28]})", all(part in _msg for part in _parts), _msg)
+ok, sol, msg = _solve_text("function = 3\ny = 2*function")
+check("Eine Größe darf function heißen (Schlüsselwort nur vor einem Namen)", ok and sol['y'] == 6, f"{sol} {msg}")
+
+# ---------------------------------------------------------------------------
+# Führendes Pluszeichen vor einer Zahl mit Einheit (bis 4.4.0 ein Syntaxfehler in Funktionsargumenten,
+# Parameterstudien und EQUILIBRIUM; als Vorgabe "T = +5 °C" ging es schon)
+# ---------------------------------------------------------------------------
+print("\n=== Führendes Pluszeichen ===")
+from humid_air import HumidAir as _HumidAir
+from radiation import Wien_displacement as _Wien
+from heat_transfer import ViewFactor as _ViewFactor
+for _text, _name, _reference in (
+        ("h = enthalpy(water, T=+5 °C, p=+1 bar)", 'h', enthalpy('water', T=278.15, p=1e5)),
+        ("h = enthalpy(water, p=+1 bar, x=+0.5)", 'h', enthalpy('water', p=1e5, x=0.5)),
+        ("w = HumidAir(w, T=+5 °C, rh=0.5, p_tot=1 bar)", 'w', _HumidAir('w', T=278.15, rh=0.5, p_tot=1e5)),
+        ("L = Wien(+500 °C)", 'L', _Wien(773.15)),
+        ("F = ViewFactor(plate_cylinder, R=0.1 m, A=+0.5 m, B=1 m, H=1 m)", 'F', _ViewFactor('plate_cylinder', R=0.1, A=0.5, B=1.0, H=1.0)),
+        ("T = +5 °C\ny = 2*T", 'y', 556.3), ("a = 2\ny = a + +5", 'y', 7.0)):
+    ok, sol, msg = _solve_text(_text)
+    check(f"+ vor der Zahl: {_text.splitlines()[0]}", ok and abs(sol[_name] - _reference) <= 1e-12 * abs(_reference), f"{sol} {msg}")
+for _text, _expected in (("T = +5:5:+20 °C", [278.15, 283.15, 288.15, 293.15]), ("T = -5:5:+5 °C", [268.15, 273.15, 278.15]),
+                         ("T = +5:+7 °C", [278.15, 279.15, 280.15]), ("T = +1:+3", [1, 2, 3]), ("T = [+5 -5 +10] °C", [278.15, 268.15, 283.15])):
+    check(f"+ in der Parameterstudie: {_text}", np.allclose(parse_equations(_text)[3]['T'], _expected))
+ok, sol, msg = _solve_text("EQUILIBRIUM T=+1000 K, p=+1 bar\n IN IG:H2 = +1 mol, IG:O2 = 0.5 mol\n OUT IG:H2O = a, IG:H2 = b, IG:O2 = c")
+check("+ in EQUILIBRIUM (T, p, Menge)", ok and 0.999 < sol['a'] < 1, msg)
+_goal = _parse_opt("a = 2 m\ny = (x - a)^2\nMINIMIZE y VARY x = +1 .. +5 m")
+check("+ in den Grenzen von VARY", len(_goal) == 1 and (_goal[0].lower, _goal[0].upper) == ([1.0], [5.0])
+      if hasattr(_goal[0], 'lower') else len(_goal) == 1, str(_goal))
+check("Gegenproben: 'a +5 m' und '++5 °C' bleiben Fehler; Hinweis bei falscher Schrittrichtung ohne '-+'",
+      "Syntaxfehler" in parse_error("a = 2 m\ny = a +5 m") and "Syntaxfehler" in parse_error("h = enthalpy(water, T=++5 °C, p=1 bar)")
+      and "+10:-1:+1" in parse_error("T = +10:+1:+1") and "-+" not in parse_error("T = +10:+1:+1"), parse_error("T = +10:+1:+1"))
+
+# ---------------------------------------------------------------------------
+# Einstellbare Genauigkeit und Zeitbudgets (Issue #2, Dezember 2026)
+# ---------------------------------------------------------------------------
+print("\n=== Genauigkeit (relatives Residuum) und Zeitbudgets ===")
+check("Vorgabe: Genauigkeit 1e-8, 60 s; die Schwellen der Verfahren sind genau die bisherigen Zahlen",
+      _solver_module.RESIDUAL_TOLERANCE == _solver_module.DEFAULT_RESIDUAL_TOLERANCE == 1e-8
+      and _solver_module.SOLVE_TIME_LIMIT == _solver_module.DEFAULT_SOLVE_TIME_LIMIT == 60.0
+      and [_solver_module._residual_limit(v) for v in (1e-9, 1e-8, 1e-6)] == [1e-9, 1e-8, 1e-6]
+      and (_solver_module._time_budget(20.0), _solver_module._time_budget(10.0)) == (20.0, 10.0))
+_defaults = (_solver_module.RESIDUAL_TOLERANCE, _solver_module.SOLVE_TIME_LIMIT)
+try:
+    # dreifache Wurzel bei x = 2: das Residuum fällt mit dem Abstand hoch drei, die erreichte Lage zeigt die Schwelle
+    _triple = "y = x^3 - 6*x^2 + 12*x\ny = 8"
+    _errors = {}
+    for _tolerance in (1e-8, 1e-12):
+        _solver_module.RESIDUAL_TOLERANCE = _tolerance
+        ok, sol, msg = _solve_text(_triple)
+        _errors[_tolerance] = abs(sol['x'] - 2) if ok else float('nan')
+    check("Kleinere Schwelle -> genauere Lösung (dreifache Wurzel)",
+          _errors[1e-12] < 0.3 * _errors[1e-8] and 1e-5 < _errors[1e-8] < 3e-3, str(_errors))
+    _results = {}
+    for _tolerance in (1e-5, 1e-8, 1e-12):
+        _solver_module.RESIDUAL_TOLERANCE = _tolerance
+        ok_1, sol_1, _ = _solve_text("x^2 + y^2 = 25\nx*y = 12")
+        ok_2, sol_2, _ = _solve_text("T = 350\np = 2e5\nh = enthalpy(water, T=T, p=p)\nh = enthalpy(water, T=T_2, p=1e5)")
+        _results[_tolerance] = (ok_1 and ok_2, sol_1.get('x'), sol_1.get('y'), sol_2.get('T_2'))
+    check("Gut gestellte Systeme: dieselbe Lösung bei jeder zulässigen Schwelle (nachiteriert)",
+          all(r[0] for r in _results.values())
+          and all(abs(a - b) <= 1e-9 * abs(b) for r in _results.values() for a, b in zip(r[1:], _results[1e-8][1:])),
+          str(_results))
+    _solver_module.RESIDUAL_TOLERANCE = 1e-8
+    _solver_module.SOLVE_TIME_LIMIT = 300.0
+    check("Längeres Zeitlimit: Block und Einzelgleichung erhalten im selben Verhältnis mehr Zeit",
+          (_solver_module._time_budget(20.0), _solver_module._time_budget(10.0)) == (100.0, 50.0))
+    _solver_module.SOLVE_TIME_LIMIT = 5.0
+    check("Kürzeres Zeitlimit: die Teilbudgets bleiben (das Gesamtlimit greift zuerst)",
+          (_solver_module._time_budget(20.0), _solver_module._time_budget(10.0)) == (20.0, 10.0))
+finally:
+    _solver_module.RESIDUAL_TOLERANCE, _solver_module.SOLVE_TIME_LIMIT = _defaults
 
 print()
 print(f"{len(PASSED)}/{len(PASSED) + len(FAILED)} Tests bestanden")

@@ -11,6 +11,7 @@ Unterstützte Syntax:
 - Kommentare: "..." oder {...}
 """
 
+import ast
 import keyword
 import re
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ from physical_constants import CONSTANTS, MARKER as CONSTANT_MARKER, PREFIX as C
 MATH_FUNCTIONS = {
     'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
     'sinh', 'cosh', 'tanh',
-    'exp', 'ln', 'lg', 'log10', 'sqrt', 'abs', 'ceil', 'floor', 'round',
+    'exp', 'ln', 'lg', 'log10', 'sqrt', 'abs', 'sign', 'ceil', 'floor', 'round',
     'pi', 'max', 'min', 'IF', 'value', 'quantity'
 }
 
@@ -80,8 +81,8 @@ FUNCTION_MAP = {
 }
 
 # Regex für Vektor-Syntax: start:step:end oder start:end
-VECTOR_PATTERN_3 = re.compile(r'^(-?\d+\.?\d*):(-?\d+\.?\d*):(-?\d+\.?\d*)$')  # start:step:end
-VECTOR_PATTERN_2 = re.compile(r'^(-?\d+\.?\d*):(-?\d+\.?\d*)$')  # start:end (step=1)
+VECTOR_PATTERN_3 = re.compile(r'^([+-]?\d+\.?\d*):([+-]?\d+\.?\d*):([+-]?\d+\.?\d*)$')  # start:step:end
+VECTOR_PATTERN_2 = re.compile(r'^([+-]?\d+\.?\d*):([+-]?\d+\.?\d*)$')  # start:end (step=1)
 
 # Python-Schlüsselwörter, die als Variablennamen vorkommen können (z.B. lambda
 # für die Wärmeleitfähigkeit λ). eval() kann sie nicht als Namen verwenden,
@@ -92,6 +93,25 @@ KEYWORD_PREFIX = '_kw_'
 _MANGLED_KEYWORDS = sorted(set(keyword.kwlist) - {'True', 'False', 'None', 'and', 'or', 'not'})
 _KEYWORD_PATTERN = re.compile(r'\b(' + '|'.join(_MANGLED_KEYWORDS) + r')\b')
 _MANGLED_PATTERN = re.compile(r'\b' + KEYWORD_PREFIX + r'(' + '|'.join(_MANGLED_KEYWORDS) + r')\b')
+
+
+# Größen mit Index (x[3], V_dot[12]): jedes Element ist eine eigene, gewöhnliche Größe - kein Feld als
+# Objekt. Intern ein gültiger Bezeichner (_ix_3_x), für die Anzeige wieder x[3] (unmangle). Ein Index,
+# der keine ganze Zahl ist (Laufvariable, Vorgabe, Rechnung), wird vorher aufgelöst (expand_fields).
+INDEX_PREFIX = '_ix_'
+_INDEXED_NAME = re.compile(r'(?<![\w.])([A-Za-z_]\w*)\[\s*(\d+)\s*\]')
+_MANGLED_INDEX = re.compile(r'\b' + INDEX_PREFIX + r'(\d+)_([A-Za-z_]\w*)')
+
+
+def indexed_name(name: str) -> Optional[Tuple[str, int]]:
+    """(Name ohne Index, Index) einer Größe mit Index in interner Schreibweise: _ix_3_x -> ('x', 3); sonst None."""
+    match = _MANGLED_INDEX.fullmatch(name)
+    return (match.group(2), int(match.group(1))) if match else None
+
+
+def mangle_indexed(text: str) -> str:
+    """x[3] -> _ix_3_x (nur ganze Zahlen als Index; alles andere bleibt und wird als Fehler gemeldet)."""
+    return _INDEXED_NAME.sub(lambda m: f"{INDEX_PREFIX}{int(m.group(2))}_{m.group(1)}", text) if '[' in text else text
 
 
 # IF( in jeder Schreibweise (if, If, IF) ist die Fallunterscheidung - ein Name
@@ -132,9 +152,11 @@ def mangle_keywords(text: str) -> str:
     as_quantity, _, first_argument = _function_patterns()
     parts = text.split("'")
     for index in range(0, len(parts), 2):
-        # Konstanten des Programms zuerst (sigma# -> _cn_sigma): e# und c# sind keine Größen e, c
+        # Größen mit Index zuerst (lambda[2] -> _ix_2_lambda: ein Name, kein Schlüsselwort mehr), dann
+        # die Konstanten des Programms (sigma# -> _cn_sigma): e# und c# sind keine Größen e, c
         part = _CONSTANT_PATTERN.sub(
-            lambda m: CONSTANT_PREFIX + m.group(1) if m.group(1) in CONSTANTS else m.group(0), parts[index])
+            lambda m: CONSTANT_PREFIX + m.group(1) if m.group(1) in CONSTANTS else m.group(0),
+            mangle_indexed(parts[index]))
         part = _IF_CALL_PATTERN.sub('IF', part)
         part = _KEYWORD_PATTERN.sub(lambda m: KEYWORD_PREFIX + m.group(1), part)
         part = as_quantity.sub(lambda m: KEYWORD_PREFIX + m.group(1), part)
@@ -145,8 +167,9 @@ def mangle_keywords(text: str) -> str:
 def unmangle(text: str) -> str:
     """Macht mangle_keywords() rückgängig (für Anzeige von Namen und Gleichungen)."""
     text = _function_patterns()[1].sub(lambda m: m.group(1), text)
-    return _MANGLED_CONSTANT.sub(
+    text = _MANGLED_CONSTANT.sub(
         lambda m: m.group(1) + CONSTANT_MARKER if m.group(1) in CONSTANTS else m.group(0), text)
+    return _MANGLED_INDEX.sub(lambda m: f"{m.group(2)}[{m.group(1)}]", text) if INDEX_PREFIX in text else text
 
 
 # Konstanten des Programms (physical_constants): im Blatt name# (sigma#, g#, R#) - ein eigener
@@ -232,6 +255,18 @@ def if_function(a, b, x, y, z):
     return np.where(np.isnan(a) | np.isnan(b), np.nan, result)
 
 
+def sign_function(x):
+    """
+    Vorzeichen: sign(x) ist -1 für x < 0, 0 für x = 0 und 1 für x > 0 - eine Zahl ohne Einheit,
+    welche Einheit x auch hat. Elementweise für Arrays; NaN bleibt NaN, ein komplexer Wert
+    (ungültiger Zwischenwert) ergibt NaN.
+    """
+    if np.iscomplexobj(x):
+        x = np.where(np.imag(x) == 0, np.real(x), np.nan)
+    result = np.sign(x)
+    return float(result) if np.ndim(result) == 0 else result
+
+
 class EquationSyntaxError(Exception):
     """Gleichung ist syntaktisch nicht auswertbar (z.B. fehlendes '*')."""
 
@@ -292,7 +327,7 @@ class VectorSyntaxError(EquationSyntaxError):
 
 def _negated(number: str) -> str:
     """Zahl als Text mit umgekehrtem Vorzeichen ('1' -> '-1', '-0.5' -> '0.5')."""
-    return number[1:] if number.startswith('-') else '-' + number
+    return number[1:] if number.startswith('-') else '-' + number.lstrip('+')
 
 
 # Zahl in Dezimalschreibweise - float() läse auch 'inf', 'nan', 'infinity' als Zahl, das sind in
@@ -385,7 +420,7 @@ def is_vector_assignment(line: str, parse_units: bool = False) -> Tuple[bool, st
     if parse_units and UNITS_AVAILABLE:
         # Versuche verschiedene Trennungen: "100:20:200 °C" oder "100:20:200°C"
         # Suche nach dem letzten Zahlenwert im Vektor-Teil
-        vec_unit_match = re.match(r'^(-?\d+\.?\d*):(-?\d+\.?\d*):(-?\d+\.?\d*)\s*(.+)$', right)
+        vec_unit_match = re.match(r'^([+-]?\d+\.?\d*):([+-]?\d+\.?\d*):([+-]?\d+\.?\d*)\s*(.+)$', right)
         if vec_unit_match:
             vec_part = f"{vec_unit_match.group(1)}:{vec_unit_match.group(2)}:{vec_unit_match.group(3)}"
             unit_part = vec_unit_match.group(4).strip()
@@ -393,7 +428,7 @@ def is_vector_assignment(line: str, parse_units: bool = False) -> Tuple[bool, st
                 return True, left, vec_part, unit_part
 
         # Auch start:end Format mit Einheit
-        vec_unit_match2 = re.match(r'^(-?\d+\.?\d*):(-?\d+\.?\d*)\s*(.+)$', right)
+        vec_unit_match2 = re.match(r'^([+-]?\d+\.?\d*):([+-]?\d+\.?\d*)\s*(.+)$', right)
         if vec_unit_match2:
             vec_part = f"{vec_unit_match2.group(1)}:{vec_unit_match2.group(2)}"
             unit_part = vec_unit_match2.group(3).strip()
@@ -481,6 +516,537 @@ def _comments_only(text: str) -> str:
             result.append(char)
         i += 1
     return ''.join(result)
+
+
+def comment_mask(text: str) -> List[bool]:
+    """
+    Je Zeichen des Texts: True, wenn es zu einem Kommentar gehört ("..." bzw. {...} samt ihren
+    Begrenzern). Derselbe Zeichenautomat wie remove_comments - ein nicht geschlossener Kommentar
+    ist keiner (der Text ab dem offenen '{' bleibt Code, der Fehler meldet sich in seiner Zeile).
+    """
+    mask = [False] * len(text)
+    depth = 0
+    unmatched_start = None
+    i, length = 0, len(text)
+    while i < length:
+        char = text[i]
+        if char == '"' and depth == 0:
+            end = text.find('"', i + 1)
+            if end != -1:
+                mask[i:end + 1] = [True] * (end + 1 - i)
+                i = end + 1
+                continue
+        elif char == '{':
+            if depth == 0:
+                unmatched_start = i
+            depth += 1
+            mask[i] = True
+        elif char == '}':
+            mask[i] = True          # ein '}' ohne offenen Kommentar entfällt in remove_comments ebenso
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    unmatched_start = None
+        elif depth > 0:
+            mask[i] = True
+        i += 1
+    if depth > 0 and unmatched_start is not None:
+        mask[unmatched_start:] = [False] * (length - unmatched_start)
+    return mask
+
+
+CONTINUATION_MARK = '...'
+
+
+def join_continuations(text: str) -> str:
+    """
+    Fortsetzungszeichen '...': endet der Code einer Zeile (Kommentare und Leerzeichen dahinter
+    zählen nicht) mit drei Punkten, geht die Zeile in der nächsten weiter:
+        Q_dot = m_dot*c_p*(T_2 - T_1) ...   "Wasser"
+                + U*A*(T_u - T_m)
+    Die Fortsetzung rückt in die erste Zeile, die verbrauchten Zeilen werden Leerzeilen - die
+    Zeilennummern bleiben, und alles Weitere (Gleichungen, Anweisungen, Wertelisten, Meldungen)
+    sieht eine gewöhnliche Zeile. Kommentare bleiben stehen; drei Punkte in einem Kommentar sind
+    Text. Ohne Fortsetzungszeichen kommt der Text unverändert zurück (mehrfach anwendbar).
+    """
+    if CONTINUATION_MARK not in text:
+        return text
+    mask = comment_mask(text)
+    lines = text.split('\n')
+    marks: List[Optional[int]] = []       # je Zeile: Spalte des Fortsetzungszeichens oder None
+    offset = 0
+    for line in lines:
+        code = [k for k, char in enumerate(line) if not mask[offset + k] and not char.isspace()]
+        last = code[-3:]
+        marked = (len(last) == 3 and last[2] - last[0] == 2
+                  and line[last[0]:last[2] + 1] == CONTINUATION_MARK)
+        marks.append(last[0] if marked else None)
+        offset += len(line) + 1
+    if not any(mark is not None for mark in marks[:-1]):
+        return text
+    result = []
+    i = 0
+    while i < len(lines):
+        j = i
+        parts = []
+        while marks[j] is not None and j + 1 < len(lines):
+            parts.append(lines[j][:marks[j]] + lines[j][marks[j] + len(CONTINUATION_MARK):])
+            j += 1
+        if j == i:
+            result.append(lines[i])
+        else:
+            parts.append(lines[j])
+            result.append(' '.join([parts[0].rstrip()] + [part.strip() for part in parts[1:]]))
+            result.extend([''] * (j - i))
+        i = j + 1
+    return '\n'.join(result)
+
+
+# =====================================================================================================
+# Felder: Größen mit Index (x[3]), Feld-Zuweisung (x[1..3] = [4 5 6] Einheit), FOR ... END
+# =====================================================================================================
+#
+# Jedes Element ist eine eigene, gewöhnliche Größe (mangle_indexed) - Löser, Einheiten und Anzeige kennen
+# keine Felder. expand_fields formt den Text VOR dem Einlesen um: eine Rechnung im Index wird zur Zahl
+# (x[N-1] mit N = 10 -> x[9]), eine Feld-Zuweisung zu einer Zeile je Element, eine FOR-Schleife zu ihren
+# Gleichungen je Wert der Laufvariable. Die erzeugten Zeilen kommen ans Ende des Texts, ihre Quellzeilen
+# werden Leerzeilen - die Zeilennummern bleiben; `origin` nennt je erzeugter Zeile die Quellzeile.
+
+MAX_GENERATED_LINES = 20000
+_FOR_PATTERN = re.compile(r'^\s*FOR\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*$', re.IGNORECASE)
+_END_PATTERN = re.compile(r'^\s*END(?:FOR)?\s*$', re.IGNORECASE)
+_INDEX_EXPRESSION = re.compile(r'(?<![\w.])([A-Za-z_]\w*)\[([^\[\]]*)\]')
+_PLAIN_INDEX = re.compile(r'\s*\d+\s*')
+_INTEGER_CONSTANT = re.compile(r'^\s*([A-Za-z_]\w*)\s*=\s*([+-]?\d+)\s*$')
+_ASSIGNED_NAME = re.compile(r'^\s*([A-Za-z_]\w*)\s*=(?!=)')
+_FIELD_ASSIGNMENT = re.compile(r'^\s*([A-Za-z_]\w*)\[([^\[\]]*?)\.\.([^\[\]]*?)\]\s*=\s*(.*)$', re.DOTALL)
+_STATEMENT_WORD = re.compile(r'^\s*(MINIMIZE|MAXIMIZE|EQUILIBRIUM|REFERENCE)\s+\S', re.IGNORECASE)
+_FIELD_SYNTAX = "x[1..3] = [4 5 6] Einheit (ein Wert je Element) oder x[1..3] = Wert"
+_FOR_SYNTAX = "FOR i = 1:10 (oder start:Schritt:ende), darunter die Gleichungen mit x[i], dann END"
+_MISSING = object()
+
+
+def _integer_value(expression: str, constants: Dict[str, Optional[int]]) -> int:
+    """
+    Ganze Zahl eines Index bzw. einer Schleifengrenze: ganze Zahlen, ganzzahlige Vorgaben des Blatts
+    (N = 10), + - * / und Klammern. ValueError mit der Ursache, wenn es keine ganze Zahl ist.
+    """
+    text = expression.strip()
+    try:
+        tree = ast.parse(text, mode='eval').body
+    except SyntaxError:
+        raise ValueError(f"'{text}' ist keine ganze Zahl") from None
+
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.Name):
+            found = constants.get(node.id, _MISSING)
+            if found is _MISSING:
+                raise ValueError(f"'{node.id}' ist keine ganze Zahl - erlaubt sind ganze Zahlen, die Laufvariable "
+                                 f"einer FOR-Schleife und ganzzahlige Vorgaben des Blatts wie N = 10")
+            if found is None:
+                raise ValueError(f"'{node.id}' ist im Blatt mehrfach mit verschiedenen Werten vorgegeben")
+            return found
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            operand = value(node.operand)
+            return -operand if isinstance(node.op, ast.USub) else operand
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv)):
+            left, right = value(node.left), value(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if right == 0 or left % right:
+                raise ValueError(f"'{text}': {left}/{right} ist keine ganze Zahl")
+            return left // right
+        raise ValueError(f"'{text}' ist keine ganze Zahl (erlaubt: ganze Zahlen, + - * / und Klammern)")
+
+    return value(tree)
+
+
+def _resolve_indices(line: str, constants: Dict[str, Optional[int]], comment: Optional[List[bool]] = None) -> str:
+    """Rechnet jeden Index der Zeile aus: x[N-1] -> x[9]. comment: je Zeichen True = Kommentar (bleibt)."""
+    def number(match):
+        if comment is not None and comment[match.start()]:
+            return match.group(0)
+        name, inner = match.group(1), match.group(2)
+        shown = f"{name}[{inner.strip()}]"
+        if '..' in inner:
+            raise ValueError(f"{shown}: ein Bereich a..b steht nur links in einer Feld-Zuweisung - {_FIELD_SYNTAX}")
+        if ',' in inner:
+            raise ValueError(f"{shown}: eine Größe hat einen Index (mehrere Indizes gibt es nicht)")
+        try:
+            index = _integer_value(inner, constants)
+        except ValueError as exc:
+            raise ValueError(f"Index von {shown}: {exc}") from None
+        if index < 0:
+            raise ValueError(f"{shown}: der Index {index} ist negativ - Indizes sind ganze Zahlen ab 0")
+        return f"{name}[{index}]"
+
+    return _INDEX_EXPRESSION.sub(number, line)
+
+
+def _field_assignment(line: str, constants: Dict[str, Optional[int]]) -> Optional[List[Tuple[str, str]]]:
+    """
+    Feld-Zuweisung x[a..b] = [v1 v2 ...] Einheit bzw. x[a..b] = Wert: [(Zeile je Element, Name des
+    Elements)]; None, wenn die Zeile keine Feld-Zuweisung ist.
+    """
+    match = _FIELD_ASSIGNMENT.match(line)
+    if match is None:
+        return None
+    name, right = match.group(1), match.group(4).strip()
+    try:
+        first, last = _integer_value(match.group(2), constants), _integer_value(match.group(3), constants)
+    except ValueError as exc:
+        raise ValueError(f"Bereich von {name}[{match.group(2).strip()}..{match.group(3).strip()}]: {exc}") from None
+    shown = f"{name}[{first}..{last}]"
+    if first < 0 or last < first:
+        raise ValueError(f"{shown}: der Bereich a..b braucht ganze Zahlen mit 0 <= a <= b")
+    count = last - first + 1
+    if not right:
+        raise ValueError(f"{shown}: rechts vom '=' fehlt der Wert - {_FIELD_SYNTAX}")
+    if not right.startswith('['):
+        return [(f"{name}[{k}] = {right}", f"{name}[{k}]") for k in range(first, last + 1)]
+    close = right.find(']')
+    if close < 0:
+        raise ValueError(f"{shown}: der Werteliste fehlt die schließende Klammer ']'")
+    values = [token for token in re.split(r'[\s;,]+', right[1:close]) if token]
+    unit = right[close + 1:].strip()
+    if len(values) != count:
+        raise ValueError(f"{shown} hat {count} Element{'e' if count != 1 else ''}, die Liste aber "
+                         f"{len(values)} Wert{'e' if len(values) != 1 else ''}")
+    return [(f"{name}[{first + k}] = {value}{' ' + unit if unit else ''}", f"{name}[{first + k}]")
+            for k, value in enumerate(values)]
+
+
+def _is_unit_symbol(name: str) -> bool:
+    """Ist der Name ein Einheitenzeichen (m, s, h, K)? Als Laufvariable würde er Einheiten ersetzen."""
+    if not UNITS_AVAILABLE:
+        return False
+    try:
+        unit_value_strict(1.0, name, '')
+        return True
+    except Exception:
+        return False
+
+
+def expand_fields(text: str) -> Tuple[str, Dict[int, Tuple[int, str]]]:
+    """
+    Löst Index-Rechnungen, Feld-Zuweisungen und FOR-Schleifen auf (siehe oben). Liefert den umgeformten
+    Text und origin = {Zeilennummer im neuen Text: (Zeilennummer im Blatt, Marke wie 'i = 3')} für jede
+    erzeugte oder geänderte Zeile. Ein Blatt ohne solche Zeilen kommt unverändert zurück - auch ein
+    schon umgeformter Text (mehrfach anwendbar). Fehler als EquationSyntaxError mit Zeilennummer.
+    """
+    if '[' not in text and not re.search(r'^\s*(?:FOR\s|END(?:FOR)?\s*$)', text, re.IGNORECASE | re.MULTILINE):
+        return text, {}
+    raw = text.split('\n')
+    code = remove_comments(text).split('\n')
+    if len(code) != len(raw):
+        return text, {}
+
+    def needs_work(line: str) -> bool:
+        return bool(_FOR_PATTERN.match(line) or _END_PATTERN.match(line)
+                    or any(not _PLAIN_INDEX.fullmatch(m.group(2)) for m in _INDEX_EXPRESSION.finditer(line)))
+
+    if not any(needs_work(line) for line in code):
+        return text, {}
+
+    # Aufbau: Zeilen und Schleifen (verschachtelt)
+    items: List[Any] = []
+    stack: List[Tuple[dict, list]] = []
+    current = items
+    for index, line in enumerate(code):
+        header = _FOR_PATTERN.match(line)
+        if header:
+            block = {'line': index, 'var': header.group(1), 'range': header.group(2), 'body': [], 'end': None}
+            current.append(block)
+            stack.append((block, current))
+            current = block['body']
+        elif _END_PATTERN.match(line):
+            if not stack:
+                raise EquationSyntaxError(f"Zeile {index + 1}: END ohne FOR - {_FOR_SYNTAX}")
+            block, current = stack.pop()
+            block['end'] = index
+        else:
+            current.append(index)
+    if stack:
+        raise EquationSyntaxError(f"Zeile {stack[-1][0]['line'] + 1}: FOR ohne END - {_FOR_SYNTAX}")
+
+    # ganzzahlige Vorgaben des Blatts (N = 10) und alle im Blatt vorgegebenen Namen (außerhalb von Schleifen)
+    constants: Dict[str, Optional[int]] = {}
+    assigned: Dict[str, int] = {}
+    for index in (entry for entry in items if isinstance(entry, int)):
+        name = _ASSIGNED_NAME.match(code[index])
+        if name:
+            assigned.setdefault(name.group(1), index + 1)
+        number = _INTEGER_CONSTANT.match(code[index])
+        if number:
+            value = int(number.group(2))
+            constants[number.group(1)] = value if constants.get(number.group(1), value) == value else None
+
+    mask = comment_mask(text)
+    offsets, position = [], 0
+    for line in raw:
+        offsets.append(position)
+        position += len(line) + 1
+    generated: List[Tuple[str, int, str]] = []        # (Zeile, Quellzeile ab 0, Marke)
+    replaced: Dict[int, str] = {}
+    blank: Set[int] = set()
+
+    def substitute(line: str, bindings) -> str:
+        for var, value in bindings:           # nicht vor '=' (Schlüsselwort eines Aufrufs: n=2), '(' oder '['
+            line = re.sub(rf'(?<![\w.#]){re.escape(var)}(?![\w(\[#]|\s*=(?!=))', str(value), line)
+        return line
+
+    def emit(entries, bindings):
+        label = ', '.join(f"{var} = {value}" for var, value in bindings)
+        local = {**constants, **dict(bindings)}
+        position = 0
+        while position < len(entries):
+            entry = entries[position]
+            position += 1
+            if isinstance(entry, dict):
+                loop(entry, bindings)
+                continue
+            index, line = entry, code[entry]
+            if not line.strip():
+                continue
+            used = [index]
+            field = _FIELD_ASSIGNMENT.match(line)
+            # Werteliste einer Feld-Zuweisung über mehrere Zeilen
+            while (field and line.count('[') > line.count(']') and position < len(entries)
+                   and isinstance(entries[position], int)):
+                line += ' ' + code[entries[position]]
+                used.append(entries[position])
+                position += 1
+            where = f"Zeile {index + 1}{f' ({label})' if label else ''}"
+            if bindings and _STATEMENT_WORD.match(line):
+                raise EquationSyntaxError(f"{where}: Anweisungen (MINIMIZE, MAXIMIZE, EQUILIBRIUM, REFERENCE) "
+                                          f"stehen nicht in einer FOR-Schleife")
+            try:
+                if field:
+                    for element, mark in _field_assignment(substitute(line, bindings), local):
+                        generated.append((_resolve_indices(element, local), index,
+                                          ', '.join(part for part in (label, mark) if part)))
+                    blank.update(used)
+                elif bindings:
+                    generated.append((_resolve_indices(substitute(line, bindings), local).strip(), index, label))
+                    blank.add(index)
+                elif needs_work(line):
+                    start = offsets[index]
+                    replaced[index] = _resolve_indices(raw[index], local, mask[start:start + len(raw[index])])
+            except ValueError as exc:
+                raise EquationSyntaxError(f"{where}: {exc}") from None
+            if len(generated) > MAX_GENERATED_LINES:
+                raise EquationSyntaxError(f"{where}: die Schleifen erzeugen mehr als {MAX_GENERATED_LINES} Gleichungen")
+
+    def loop(block, bindings):
+        var, where = block['var'], f"Zeile {block['line'] + 1}"
+        if any(var == outer for outer, _ in bindings):
+            raise EquationSyntaxError(f"{where}: die Laufvariable {var} gehört schon zur äußeren Schleife")
+        if var in assigned:
+            raise EquationSyntaxError(f"{where}: {var} ist im Blatt eine Größe (Zeile {assigned[var]}) - für die "
+                                      f"Laufvariable einen anderen Namen wählen")
+        if _is_unit_symbol(var):
+            raise EquationSyntaxError(f"{where}: {var} ist ein Einheitenzeichen - für die Laufvariable einen "
+                                      f"anderen Namen wählen (i, j, k)")
+        parts = block['range'].split(':')
+        if len(parts) not in (2, 3) or not all(part.strip() for part in parts):
+            raise EquationSyntaxError(f"{where}: Bereich der Schleife als start:ende - {_FOR_SYNTAX}")
+        local = {**constants, **dict(bindings)}
+        try:
+            numbers = [_integer_value(part, local) for part in parts]
+        except ValueError as exc:
+            raise EquationSyntaxError(f"{where}: Bereich der Schleife: {exc}") from None
+        start, step, end = (numbers[0], 1, numbers[1]) if len(numbers) == 2 else numbers
+        if step == 0:
+            raise EquationSyntaxError(f"{where}: Schrittweite 0 - {_FOR_SYNTAX}")
+        values = range(start, end + (1 if step > 0 else -1), step)
+        if not values:
+            raise EquationSyntaxError(f"{where}: mit der Schrittweite {step} wird der Endwert {end} vom Startwert "
+                                      f"{start} aus nicht erreicht (z.B. {start}:{-step}:{end})")
+        blank.update((block['line'], block['end']))
+        for value in values:
+            emit(block['body'], bindings + [(var, value)])
+
+    emit(items, [])
+    comments = _comments_only(text).split('\n')
+    lines = [(comments[index] if index < len(comments) else '') if index in blank else replaced.get(index, line)
+             for index, line in enumerate(raw)]
+    origin = {index + 1: (index + 1, '') for index in replaced}
+    for line, source, label in generated:
+        lines.append(line)
+        origin[len(lines)] = (source + 1, label)
+    return '\n'.join(lines), origin
+
+
+# --- Eigene Funktionen: FUNCTION name(a, b) = Ausdruck ------------------------------------------------
+#
+# Eine Funktion des Blatts ist ein Ausdruck mit Namen. Jeder Aufruf wird VOR dem Einlesen durch den
+# Ausdruck ersetzt (Argumente eingesetzt, alles in Klammern) - Löser und Einheiten-Ableitung sehen eine
+# gewöhnliche Gleichung; Fallunterscheidungen im Ausdruck mit IF(a, b, x, y, z).
+
+_FUNCTION_WORD = re.compile(r'^\s*FUNCTION\s+[A-Za-z_]', re.IGNORECASE)
+_FUNCTION_DEFINITION = re.compile(r'^\s*FUNCTION\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*=\s*(.+?)\s*$', re.IGNORECASE)
+_FUNCTION_SYNTAX = "FUNCTION name(a, b) = Ausdruck (eine Zeile; länger mit ... am Zeilenende)"
+_FUNCTION_DEPTH = 40
+_PLAIN_ARGUMENT = re.compile(r'[A-Za-z_]\w*(?:\[[^\[\]]*\])?#?|\d+\.?\d*(?:[eE][+-]?\d+)?')
+
+
+def _number_with_unit(text: str) -> bool:
+    """Ist der Text eine Zahl mit Einheit (2 bar, 20 °C)?"""
+    if not UNITS_AVAILABLE:
+        return False
+    try:
+        return bool(parse_value_with_unit(text)[1])
+    except ValueError:
+        return False
+
+_first_argument_pattern: List[Any] = []
+
+
+def _first_argument_spans(text: str) -> List[Tuple[int, int]]:
+    """Bereiche der ersten Argumente von Stoffwert-, HumidAir- und Wärmeübertragungsfunktionen (Namen)."""
+    if not _first_argument_pattern:
+        special = '|'.join(sorted(THERMO_FUNCTIONS | HUMID_AIR_FUNCTIONS | HEAT_TRANSFER_FUNCTIONS, key=len, reverse=True))
+        _first_argument_pattern.append(re.compile(r'\b(?:' + special + r')\s*\(\s*([A-Za-z_][\w:]*)', re.IGNORECASE))
+    return [match.span(1) for match in _first_argument_pattern[0].finditer(text)]
+
+
+def _split_arguments(text: str) -> List[str]:
+    """Teilt eine Argumentliste an den Kommas der obersten Ebene."""
+    parts, depth, start = [], 0, 0
+    for index, char in enumerate(text):
+        if char in '([':
+            depth += 1
+        elif char in ')]':
+            depth -= 1
+        elif char == ',' and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts]
+
+
+def _expand_calls(line: str, functions: Dict[str, Tuple[List[str], str]]) -> str:
+    """Ersetzt die Aufrufe eigener Funktionen in einer Zeile (ohne Kommentare), auch verschachtelte."""
+    pattern = re.compile(r'(?<![\w.#])(' + '|'.join(re.escape(name) for name in sorted(functions, key=len, reverse=True))
+                         + r')\s*\(')
+    for _ in range(_FUNCTION_DEPTH):
+        match = pattern.search(line)
+        if match is None:
+            return line
+        name = match.group(1)
+        depth, end = 0, None
+        for index in range(match.end() - 1, len(line)):
+            if line[index] == '(':
+                depth += 1
+            elif line[index] == ')':
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end is None:
+            raise ValueError(f"{name}(...): die schließende Klammer des Aufrufs fehlt")
+        parameters, body = functions[name]
+        arguments = _split_arguments(line[match.end():end])
+        if len(arguments) != len(parameters) or not all(arguments):
+            raise ValueError(f"{name}() erwartet {len(parameters)} Argument{'e' if len(parameters) != 1 else ''}: "
+                             f"{name}({', '.join(parameters)})")
+        values = dict(zip(parameters, arguments))
+        protected = _first_argument_spans(body)
+
+        def insert(found):
+            if any(start <= found.start() < stop for start, stop in protected):
+                return found.group(0)
+            value = values[found.group(0)]
+            # ein Name, eine Zahl oder eine Zahl mit Einheit (als Argument eines Stoffwerts: p=2 bar)
+            # steht ohne Klammern, alles andere als Ausdruck in Klammern
+            return value if _PLAIN_ARGUMENT.fullmatch(value) or _number_with_unit(value) else f"({value})"
+
+        # alle Parameter in einem Durchgang; nicht vor '=' (Schlüsselwort eines Aufrufs: T=T) und nicht vor '('
+        expression = re.sub(r'(?<![\w.#])(?:' + '|'.join(re.escape(p) for p in sorted(parameters, key=len, reverse=True))
+                            + r')(?![\w(#]|\s*=(?!=))', insert, body)
+        line = f"{line[:match.start()]}({expression}){line[end + 1:]}"
+    raise ValueError("eine Funktion des Blatts ruft sich selbst auf (direkt oder über eine andere) - "
+                     "Funktionen sind Ausdrücke und können nicht rekursiv sein")
+
+
+def expand_functions(text: str) -> str:
+    """
+    Setzt die Funktionen des Blatts ein: Zeilen 'FUNCTION name(a, b) = Ausdruck' werden Leerzeilen, jeder
+    Aufruf name(x, y) wird zum Ausdruck in Klammern mit eingesetzten Argumenten - an Ort und Stelle, die
+    Zeilennummern bleiben. Ohne Funktionen kommt der Text unverändert zurück (mehrfach anwendbar).
+    Fehler als EquationSyntaxError mit Zeilennummer.
+    """
+    if not re.search(r'^\s*FUNCTION\s', text, re.IGNORECASE | re.MULTILINE):
+        return text
+    raw = text.split('\n')
+    code = remove_comments(text).split('\n')
+    if len(code) != len(raw):
+        return text
+    functions: Dict[str, Tuple[List[str], str]] = {}
+    defined: Dict[str, int] = {}
+    builtin = {name.lower() for name in CALLABLE_NAMES} | {'ln', 'lg', 'if'}
+    for index, line in enumerate(code):
+        if not _FUNCTION_WORD.match(line):
+            continue
+        where = f"Zeile {index + 1}"
+        definition = _FUNCTION_DEFINITION.match(line)
+        if definition is None:
+            raise EquationSyntaxError(f"{where}: Funktion des Blatts als {_FUNCTION_SYNTAX}")
+        name, body = definition.group(1), definition.group(3)
+        parameters = [part.strip() for part in definition.group(2).split(',')]
+        if not all(re.fullmatch(r'[A-Za-z_]\w*', parameter) for parameter in parameters):
+            raise EquationSyntaxError(f"{where}: die Parameter von {name} sind Namen, durch Komma getrennt - {_FUNCTION_SYNTAX}")
+        if len(set(parameters)) != len(parameters):
+            raise EquationSyntaxError(f"{where}: ein Parameter von {name} kommt doppelt vor")
+        if name.lower() in builtin:
+            raise EquationSyntaxError(f"{where}: {name} ist schon eine Funktion des Programms - anderen Namen wählen")
+        if name in defined:
+            raise EquationSyntaxError(f"{where}: die Funktion {name} ist schon in Zeile {defined[name]} festgelegt")
+        if len(_split_at_equals(body)) != 1:
+            raise EquationSyntaxError(f"{where}: rechts vom '=' steht ein Ausdruck, keine Gleichung - {_FUNCTION_SYNTAX}")
+        functions[name], defined[name] = (parameters, body), index + 1
+    if not functions:
+        return text
+    mask = comment_mask(text)
+    comments = _comments_only(text).split('\n')
+    lines, offset = [], 0
+    for index, line in enumerate(raw):
+        start, offset = offset, offset + len(line) + 1
+        if index + 1 in defined.values():
+            lines.append(comments[index] if index < len(comments) else '')     # die Festlegung selbst
+            continue
+        try:
+            expanded = _expand_calls(code[index], functions)
+        except ValueError as exc:
+            raise EquationSyntaxError(f"Zeile {index + 1}: {exc}") from None
+        if expanded == code[index]:
+            lines.append(line)
+            continue
+        # Kommentare der Zeile bleiben: was vor dem Code steht, bleibt vorn, alles andere kommt ans Ende
+        flags = mask[start:start + len(line)]
+        first = next((k for k, char in enumerate(line) if not flags[k] and not char.isspace()), len(line))
+        trailing = ''.join(char for k, char in enumerate(line) if k >= first and flags[k])
+        lines.append(line[:first] + expanded.strip() + (f"  {trailing}" if trailing else ''))
+    return '\n'.join(lines)
+
+
+def prepare_sheet(text: str) -> Tuple[str, Dict[int, Tuple[int, str]]]:
+    """
+    Blatt für das Einlesen: Fortsetzungszeilen zusammenfügen, die Funktionen des Blatts einsetzen, dann
+    Felder und Schleifen auflösen. origin wie bei expand_fields.
+    """
+    return expand_fields(expand_functions(join_continuations(text)))
+
+
+def _statement_lines(text: str) -> List[str]:
+    """Zeilen für die Anweisungen (MINIMIZE, EQUILIBRIUM): aufbereitet, ohne Kommentare, x[3] als Name."""
+    return [mangle_indexed(line) for line in remove_comments(prepare_sheet(text)[0]).split('\n')]
 
 
 # Erwartete Einheit (Dimension) der Argumente von Stoffwert-/HumidAir-Funktionen
@@ -932,7 +1498,8 @@ def _get_const_eval_context() -> dict:
         'sin': _sin, 'cos': _cos, 'tan': _tan,
         'asin': _asin, 'acos': _acos, 'atan': _atan,
         'sqrt': np.sqrt, 'log': np.log, 'log10': np.log10,
-        'exp': np.exp, 'abs': abs, 'ceil': np.ceil, 'floor': np.floor, 'round': commercial_round,
+        'exp': np.exp, 'abs': abs, 'sign': sign_function,
+        'ceil': np.ceil, 'floor': np.floor, 'round': commercial_round,
         'sinh': np.sinh, 'cosh': np.cosh, 'tanh': np.tanh,
         'max': max, 'min': min, 'IF': if_function,
         'value': unit_number, 'quantity': unit_quantity,
@@ -1073,7 +1640,7 @@ def _excerpt(equation: str, offset: int) -> str:
 
 # Anzahl der Positionsargumente der Funktionen (Signaturprüfung beim Einlesen)
 _ONE_ARGUMENT = {'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
-                 'exp', 'log', 'log10', 'sqrt', 'abs', 'ceil', 'floor', 'round'}
+                 'exp', 'log', 'log10', 'sqrt', 'abs', 'sign', 'ceil', 'floor', 'round'}
 _RADIATION_ARGS = {'eb': 2, 'blackbody': 3, 'blackbody_cumulative': 2, 'wien': 1, 'stefan_boltzmann': 1}
 
 
@@ -1228,7 +1795,8 @@ def _allowed_nodes():
 _ALLOWED_NODES = _allowed_nodes()
 _UNSUPPORTED_NODES = {
     'List': "Wertelisten [..] nur als eigene Zeile 'x = [v1 v2 ...] Einheit' (Parameterstudie)",
-    'Subscript': "Indizes wie x[1] werden nicht unterstützt",
+    'Subscript': "Der Index einer Größe ist eine ganze Zahl ab 0 (x[3]); eine Laufvariable gibt es nur in "
+                 "FOR i = 1:n ... END, eine Rechnung im Index nur mit ganzen Zahlen des Blatts (x[N-1] mit N = 10)",
     'Attribute': "Punkt-Zugriff (a.b) ist nicht erlaubt - Dezimalzahlen ohne Ziffer vor dem Punkt? (0.5 statt .5)",
     'Compare': "Vergleiche (<, >, ==) werden nicht unterstützt - Fallunterscheidung mit "
                "IF(a, b, x, y, z): x für a < b, y für a = b, z für a > b",
@@ -1262,8 +1830,11 @@ def _check_equation_syntax(left: str, right: str) -> None:
             hint = (" - Dezimalkomma? Dezimalzahlen mit Punkt schreiben (0.71 statt 0,71)"
                     if re.search(r'\d,\d', text) else "")
             if not hint and re.search(r'[-+*/^(,=]\s*$', text):
-                # Zeile endet mit einem Operator: Fortsetzung geht nur in einer offenen Klammer
-                hint = " - eine Gleichung geht nur in einer offenen Klammer in der nächsten Zeile weiter: x = (a + b ⏎ + c)"
+                # Zeile endet mit einem Operator: Fortsetzung nur mit '...' oder in einer offenen Klammer
+                hint = _CONTINUATION_HINT
+            if not hint and CONTINUATION_MARK in text:
+                hint = (" - '...' setzt eine Zeile in der nächsten fort und steht nur am Zeilenende "
+                        "(dahinter höchstens ein Kommentar)")
             raise EquationSyntaxError(
                 f"Syntaxfehler ({exc.msg}) bei: {_excerpt(text, offset)}{hint}") from None
 
@@ -1299,6 +1870,11 @@ def _check_equation_syntax(left: str, right: str) -> None:
                 raise EquationSyntaxError(
                     f"{_UNSUPPORTED_NODES.get(type(node).__name__, 'Nicht unterstützter Ausdruck')}, "
                     f"bei: {_excerpt(text, position(node))}")
+            if isinstance(node, ast.Constant) and node.value is Ellipsis:
+                # drei Punkte mitten in der Zeile bzw. am Ende der letzten Zeile des Blatts
+                raise EquationSyntaxError(
+                    f"'...' setzt eine Zeile in der nächsten fort und steht nur am Zeilenende (dahinter "
+                    f"höchstens ein Kommentar; es muss eine Zeile folgen), bei: {_excerpt(text, position(node))}")
             if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float, str)):
                 raise EquationSyntaxError(f"Nicht unterstützter Wert, bei: {_excerpt(text, position(node))}")
             if isinstance(node, ast.Constant) and isinstance(node.value, float) and np.isinf(node.value):
@@ -1328,6 +1904,8 @@ def _check_equation_syntax(left: str, right: str) -> None:
                 f"{_excerpt(text, paren if paren >= 0 else func_end)}")
 
 
+_CONTINUATION_HINT = (" - eine Gleichung geht nur mit '...' am Zeilenende oder in einer offenen Klammer in der "
+                      "nächsten Zeile weiter: x = a + b ... ⏎ + c bzw. x = (a + b ⏎ + c)")
 _CONTINUES_AFTER = ('(', ',', '+', '-', '*', '/', '^', '·')
 _CONTINUES_BEFORE = (')', ',', '+', '-', '*', '/', '^', '·')
 
@@ -1425,6 +2003,7 @@ def parse_equations(text: str, parse_units: bool = True) -> Tuple[List[str], Set
     unbekannte/unpassende Einheit) werden mit der Zeilennummer ergänzt.
     """
     position = [0]
+    text, origin = prepare_sheet(text)
     # EQUILIBRIUM: die Zeilen der Anweisung werden Leerzeilen (Nummern bleiben), die erzeugten
     # Gleichungen (eine je Austrittsstoff) kommen ans Ende; ihre Fehler nennen die Anweisungszeile
     statements = parse_equilibria(text)
@@ -1449,8 +2028,9 @@ def parse_equations(text: str, parse_units: bool = True) -> Tuple[List[str], Set
     try:
         result = _parse_equations(text, parse_units, position)
     except (EquationSyntaxError, UnknownUnitError) as exc:
-        line = statement_line.get(position[0], position[0])
-        raise type(exc)(f"Zeile {line}: {exc}") from None
+        line, label = origin.get(position[0], (position[0], ''))     # aus einer Schleife bzw. Feld-Zuweisung
+        line = statement_line.get(position[0], line)
+        raise type(exc)(f"Zeile {line}{f' ({label})' if label else ''}: {exc}") from None
     return _angle_function_forms(text, *result)
 
 
@@ -1678,8 +2258,7 @@ def _parse_equations(text: str, parse_units: bool, position: List[int]
         # (Tippfehler im Schlüsselwort: REFERENZ R717 IIR, Ausdruck ohne '=') fiele sonst still weg;
         # ebenso ein '=' nur in einem Aufruf (Fortsetzung '+ enthalpy(water, T=T_1, p=p_1)' ohne Klammer)
         if len(_split_at_equals(line)) != 2:
-            continuation = (" - eine Gleichung geht nur in einer offenen Klammer in der nächsten Zeile "
-                            "weiter: x = (a + b ⏎ + c)" if line.startswith(_CONTINUES_BEFORE) else "")
+            continuation = _CONTINUATION_HINT if line.startswith(_CONTINUES_BEFORE) else ""
             raise EquationSyntaxError(
                 f"'{unmangle(line)[:60]}' ist keine Gleichung (kein '='){continuation} - Text als "
                 f"Kommentar in {{...}} oder \"...\" setzen; Anweisungen: REFERENCE, MINIMIZE, MAXIMIZE, EQUILIBRIUM")
@@ -2122,7 +2701,7 @@ def parse_equilibria(text: str) -> List[EquilibriumStatement]:
     Stoffe mit Präfix IG: (NASA-Datenbank); Mengen als Variable, Ausdruck oder Zahl mit Einheit
     (mol, mol/s, ...); T und p ebenso (Zahl mit Einheit -> SI). Fehler mit Zeilennummer.
     """
-    lines = remove_comments(text).split('\n')
+    lines = _statement_lines(text)
     statements = []
     for start, used in _equilibrium_line_groups(lines):
         line_no = start + 1
@@ -2292,7 +2871,7 @@ def parse_optimization(text: str) -> List[OptimizationGoal]:
     Blatt. Die Einheit am Ende gilt für beide Grenzen (wie bei Parameterstudien);
     eine Grenze darf auch eine eigene Einheit haben. Fehler mit Zeilennummer.
     """
-    lines = remove_comments(text).split('\n')
+    lines = _statement_lines(text)
     goals = []
     seen = {}
     for start, used in _optimization_line_groups(lines):
@@ -2359,7 +2938,7 @@ def parse_reference_states(text: str) -> Dict[str, str]:
     dasselbe Fluid zweimal).
     """
     states, seen = {}, {}
-    for index, line in enumerate(remove_comments(text).split('\n')):
+    for index, line in enumerate(remove_comments(join_continuations(text)).split('\n')):
         if not _REFERENCE_PATTERN.match(line):
             continue
         line_no = index + 1

@@ -454,7 +454,7 @@ _SUPERSCRIPT_DIGITS = str.maketrans(_SUPERSCRIPTS, '0123456789-')
 _UNIT_BODY = r'(?:[a-zA-Z0-9' + _SUPERSCRIPTS + r'µ\u03bc°/*()·⋅%‰Ω\u2126]|\^-?)*'   # Zeichen einer Einheit, auch h^-1
 VALUE_WITH_UNIT_PATTERN = re.compile(
     r'^'
-    r'(-?\d+\.?\d*(?:[eE][+-]?\d+)?)'  # Zahl (inkl. wissenschaftliche Notation)
+    r'([+-]?\d+\.?\d*(?:[eE][+-]?\d+)?)'  # Zahl mit Vorzeichen (inkl. wissenschaftliche Notation)
     r'(?:'
     # Einheit, beginnend mit Buchstabe/°/µ (auch W/(m²·K), h^-1). Darf nicht mit
     # einem Exponenten beginnen: sonst zerlegt Backtracking "1e5*y" in 1 und e5*y

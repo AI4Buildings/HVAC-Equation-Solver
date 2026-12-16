@@ -23,12 +23,18 @@ from typing import Dict, List, Optional, Set, Tuple
 from solver import _get_equation_unknowns, _direct_assignment
 
 try:
-    from parser import unmangle, remove_comments
+    from parser import unmangle, remove_comments, prepare_sheet, mangle_keywords
 except ImportError:  # pragma: no cover
     def unmangle(text):
         return text
 
     def remove_comments(text):
+        return text
+
+    def prepare_sheet(text):
+        return text, {}
+
+    def mangle_keywords(text):
         return text
 
 
@@ -112,17 +118,29 @@ def _source_line_numbers(original_equations: Dict[str, str], source_text: Option
     numbers = _LineNumbers()
     if not source_text:
         return numbers
+    # wie beim Einlesen aufbereitet: mit '...' fortgesetzte Zeilen stehen in ihrer ersten Zeile; aus
+    # FOR-Schleifen und Feld-Zuweisungen erzeugte Zeilen hängen am Ende, origin nennt ihre Zeile im Blatt
+    try:
+        source_text, origin = prepare_sheet(source_text)
+    except Exception:
+        origin = {}
     lines = [line.strip() for line in source_text.split('\n')]
     code = remove_comments(source_text).split('\n')
+    normalized = None           # Schreibweise wie nach dem Einlesen (x[ 3 ] -> x[3]), nur bei Bedarf
     used: Set[int] = set()
     for parsed, original in original_equations.items():
         target = unmangle(original.strip())
         found = [index for index, line in enumerate(lines)
                  if index not in used and line == target and index < len(code) and code[index].strip()]
+        if not found and '[' in target:
+            if normalized is None:
+                normalized = [unmangle(mangle_keywords(line)) if '[' in line else line for line in lines]
+            found = [index for index, line in enumerate(normalized)
+                     if index not in used and line == target and index < len(code) and code[index].strip()]
         if found:
             used.update(found)
-            numbers[parsed] = found[0] + 1
-            numbers.every[parsed] = [index + 1 for index in found]
+            numbers[parsed] = origin.get(found[0] + 1, (found[0] + 1, ''))[0]
+            numbers.every[parsed] = [origin.get(index + 1, (index + 1, ''))[0] for index in found]
     return numbers
 
 
@@ -138,10 +156,11 @@ def _format_lines(equations: List[str], line_numbers: Dict[str, int],
         taken[eq] = index + 1
         if index < len(own):
             numbers.append(own[index])
-    numbers.sort()
     if len(numbers) == len(equations) and numbers:
-        label = "Zeile" if len(numbers) == 1 else "Zeilen"
-        return f"{label} {', '.join(str(n) for n in numbers)}"
+        # mehrere Gleichungen aus EINER Zeile (FOR-Schleife, Feld-Zuweisung): die Zeile einmal nennen
+        shown = sorted(set(numbers))
+        label = "Zeile" if len(shown) == 1 else "Zeilen"
+        return f"{label} {', '.join(str(n) for n in shown)}"
     return "; ".join(f"'{unmangle(original_equations.get(eq, eq))}'" for eq in equations)
 
 

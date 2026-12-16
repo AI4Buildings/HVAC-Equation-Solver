@@ -930,6 +930,15 @@ def _eval_call(node, ctx: _Ctx) -> DimensionInfo:
             return replace(a, value=float(op(a.value)))
         return a
 
+    if fname == 'sign':
+        # Vorzeichen: eine Zahl (-1, 0, 1), welche Einheit das Argument auch hat
+        dims = [_eval(a, ctx) for a in args]
+        lit = bool(dims) and all(d.literal for d in dims)
+        value = None
+        if lit and len(dims) == 1 and dims[0].value is not None:
+            value = float((dims[0].value > 0) - (dims[0].value < 0))
+        return DimensionInfo('', _dimless_q(), literal=lit, value=value, weight=0.0 if lit else None)
+
     if fname == 'IF':
         # IF(a, b, x, y, z): a und b werden verglichen (gleiche Dimension), das
         # Ergebnis hat die Dimension der Zweige x, y, z (wie max/min)
@@ -1627,6 +1636,10 @@ def _complete_inference(parsed_eqs, known: Dict[str, DimensionInfo],
                 return _ANY if f is _ANY else scale(f, Fraction(1, 2))
             if fname in ('abs', 'ceil', 'floor', 'round') and args:
                 return form(args[0])
+            if fname == 'sign':
+                for a in args:          # das Argument hat eine beliebige Einheit, das Ergebnis keine
+                    form(a)
+                return const(zero)
             if fname == 'equilibrium' and len(args) >= 6:
                 # T absolut in K, p in Pa; Austrittsmenge wie die Eintrittsmengen
                 equal(form(args[3]), const(_exponent_vector(_q_for('K'))))
@@ -1848,6 +1861,56 @@ def _power_absolute_candidates(side, prio: int, out, known, free: Set[str]):
             out[node.left.id].append((prio, 1.0))
 
 
+def _temperature_root(parsed, known) -> Optional[Tuple[str, List[str]]]:
+    """
+    Gleichung der Form "Name = Wurzel" (auch vertauscht): die Wurzel ist x^(1/n) mit ganzzahligem
+    n >= 2 bzw. sqrt(x) und hat die Dimension einer Temperatur - die Umkehrung eines Potenzgesetzes
+    (T = (E/sigma)^(1/4) ist sigma*T^4 = E). Liefert (Name, Temperaturgrößen in x), sonst None.
+    """
+    for name_side, root in (parsed, parsed[::-1]):
+        if not isinstance(name_side, ast.Name):
+            continue
+        if isinstance(root, ast.BinOp) and isinstance(root.op, ast.Pow):
+            exponent = _eval_collect(root.right, known)[0]
+            if not (exponent.literal and exponent.value):
+                continue
+            order = 1.0 / exponent.value
+            if order < 2 - 1e-9 or abs(order - round(order)) > 1e-9:
+                continue
+            base = root.left
+        elif _func_name(root) == 'sqrt' and len(root.args) == 1:
+            base = root.args[0]
+        else:
+            continue
+        result = _eval_collect(root, known)[0]
+        if result.quantity is None or not _is_temp_q(result.quantity):
+            continue
+        temperatures = sorted(n for n in _names_in(base) if n in known and not known[n].literal
+                              and known[n].quantity is not None and _is_temp_q(known[n].quantity))
+        return name_side.id, temperatures
+    return None
+
+
+def _root_candidates(parsed, prio: int, out, known, free: Set[str]):
+    """
+    Gegenstück zur Potenzregel (_power_absolute_candidates), damit die umgestellte Form derselben
+    Gleichung denselben Charakter ergibt: eine Temperatur, die als n-te Wurzel eines Ausdrucks OHNE
+    Temperaturgrößen steht (T = (E/sigma)^(1/4), die Kelvin aus der Einheit einer Größe), ist wie in
+    sigma*T^4 = E eine absolute Temperatur. Enthält der Ausdruck Temperaturgrößen, folgt der Charakter
+    aus ihnen: alle Differenzen -> Differenz (geometrisches Mittel sqrt(dT_1*dT_2)), alle absolut ->
+    absolut (sqrt(T_1*T_2)); gemischt oder offen: keine Aussage.
+    """
+    found = _temperature_root(parsed, known)
+    if found is None or found[0] not in free:
+        return
+    name, temperatures = found
+    weights = {known[n].weight for n in temperatures}
+    if not temperatures or weights == {1.0}:
+        out[name].append((prio, 1.0))
+    elif weights == {0.0}:
+        out[name].append((prio, 0.0))
+
+
 def _weight_candidates(parsed, known, free: Set[str], out, products: bool = False,
                        integral: bool = True):
     left, right = parsed
@@ -1886,6 +1949,7 @@ def _weight_candidates(parsed, known, free: Set[str], out, products: bool = Fals
             if not law:
                 _product_difference_candidates(side, 4, out, known, free)
             _power_absolute_candidates(side, 5, out, known, free)
+        _root_candidates(parsed, 5, out, known, free)
 
 
 def _integral_weight_candidates(terms, prio: int, out, known, free: Set[str]):
@@ -1932,6 +1996,10 @@ def _zero_point_candidates(parsed, key: str, known, free: Set[str], out, zero_po
              if n in known and n in values and known[n].quantity is not None
              and _is_temp_q(known[n].quantity) and not known[n].literal]
     if not any(n in free for n in temps):
+        return
+    if _temperature_root(parsed, known) is not None:
+        # T = (E/sigma)^(1/4): die Umkehrung eines Potenzgesetzes in Kelvin, keine lineare Beziehung
+        # zwischen Temperaturen - die Größe verschöbe sich "nicht mit" und gälte als Differenz
         return
 
     def shifted(amounts):
@@ -3154,7 +3222,10 @@ def _argument_dimension_warnings(equations: Dict[str, str], all_units: Dict[str,
                     for value, kind, name in _heat_transfer_arguments(node):
                         checks.append((value, 'm' if kind in ('length', 'offset') else '', f"{name}="))
                 for arg, expected, label in checks:
-                    if isinstance(arg, ast.Constant) or (_func_name(arg) or '') in ('quantity', 'value'):
+                    number = arg.operand if (isinstance(arg, ast.UnaryOp)
+                                             and isinstance(arg.op, (ast.USub, ast.UAdd))) else arg
+                    # eine Zahl ist ein SI-Wert, auch mit Vorzeichen (A=-0.5 m: Kante jenseits der Achse)
+                    if isinstance(number, ast.Constant) or (_func_name(arg) or '') in ('quantity', 'value'):
                         continue
                     expr = ast.unparse(arg)
                     dim, missing = compute_expression_dimension(expr, all_units)

@@ -14,7 +14,7 @@ from numpy import sinh, cosh, tanh
 import re
 import time as _time
 
-from parser import if_function, display_name, commercial_round
+from parser import if_function, sign_function, display_name, commercial_round
 try:
     from units import unit_number, unit_quantity
 except ImportError:  # ohne pint: Zahlenwertgleichungen nicht verfügbar
@@ -26,9 +26,37 @@ except ImportError:  # ohne pint: Zahlenwertgleichungen nicht verfügbar
 
 # Gesamtzeitlimit eines Lösungslaufs (solve_system): verschachtelte Versuche
 # (Zerlegung, Tearing, simultan, Startvarianten) dürfen sich nicht zu Minuten
-# aufsummieren - die GUI wäre so lange eingefroren.
-SOLVE_TIME_LIMIT = 60.0
+# aufsummieren - die GUI wäre so lange eingefroren. Einstellbar (Settings > Solver).
+DEFAULT_SOLVE_TIME_LIMIT = 60.0
+SOLVE_TIME_LIMIT = DEFAULT_SOLVE_TIME_LIMIT
+TIME_LIMIT_RANGE = (1.0, 3600.0)            # zulässige Eingaben in s
 _deadline: Optional[float] = None
+
+# Genauigkeit (Settings > Solver): eine Gleichung gilt als gelöst, wenn ihr Residuum relativ zur Größe
+# ihrer Terme unter dieser Schwelle liegt. Die Schwellen der einzelnen Verfahren stehen dazu in festem
+# Verhältnis (_residual_limit); akzeptierte Lösungen werden danach wie bisher nachiteriert.
+DEFAULT_RESIDUAL_TOLERANCE = 1e-8
+RESIDUAL_TOLERANCE = DEFAULT_RESIDUAL_TOLERANCE
+RESIDUAL_TOLERANCE_RANGE = (1e-12, 1e-5)    # zulässige Eingaben
+
+
+def _residual_limit(default: float) -> float:
+    """
+    Annahme-Schwelle für ein relatives Residuum: `default` gilt bei der Vorgabe der Genauigkeit
+    (1e-9 Newton-Wurzel, 1e-8 eingegrenzte Wurzel und Blocklösung, 1e-6 Schließen einer Tearing-Kette
+    und beste Näherung) und ändert sich mit RESIDUAL_TOLERANCE im selben Verhältnis. Bei der Vorgabe
+    ist das Ergebnis genau `default` (Faktor 1.0).
+    """
+    return default * (RESIDUAL_TOLERANCE / DEFAULT_RESIDUAL_TOLERANCE)
+
+
+def _time_budget(seconds: float) -> float:
+    """
+    Zeitbudget eines Teilschritts (ein Block 20 s, eine Einzelgleichung 10 s bei der Vorgabe von 60 s je
+    Lösungslauf): wächst mit einem größeren Gesamtlimit im selben Verhältnis - sonst hülfe mehr Zeit einem
+    schweren Block nicht. Mit einem kleineren Gesamtlimit bleibt es (das Gesamtlimit greift dann zuerst).
+    """
+    return seconds * max(1.0, SOLVE_TIME_LIMIT / DEFAULT_SOLVE_TIME_LIMIT)
 
 
 class SolveTimeout(BaseException):
@@ -760,7 +788,7 @@ def _solve_system_impl(
                             for eq in block_eqs:
                                 if (eq in remaining_equations
                                         and not _get_equation_unknowns(eq, set(known_values), remaining_vars)
-                                        and _relative_residual(eq, known_values, context) < 1e-6):
+                                        and _relative_residual(eq, known_values, context) < _residual_limit(1e-6)):
                                     remaining_equations.remove(eq)
                             if block_analysis is not None:
                                 for eq_info in block_analysis.direct_evals:
@@ -1339,7 +1367,7 @@ def _get_eval_context():
         'asin': asin, 'acos': acos, 'atan': atan,
         'sinh': sinh, 'cosh': cosh, 'tanh': tanh,
         'exp': exp, 'log': log, 'log10': log10,
-        'sqrt': sqrt, 'abs': np.abs, 'pi': pi,
+        'sqrt': sqrt, 'abs': np.abs, 'sign': sign_function, 'pi': pi,
             'ceil': np.ceil, 'floor': np.floor, 'round': commercial_round,
         'max': max, 'min': min, 'IF': if_function,
         'value': unit_number, 'quantity': unit_quantity
@@ -1885,7 +1913,7 @@ def _solve_block_by_tearing(
             continue
         check_values = dict(known_values)
         check_values.update(solution)
-        if all(_relative_residual(eq, check_values, context) < 1e-6 for eq in equations):
+        if all(_relative_residual(eq, check_values, context) < _residual_limit(1e-6) for eq in equations):
             return True, solution, f"Block per Tearing gelöst ({tear})"
     return False, {}, "Tearing nicht möglich"
 
@@ -1970,7 +1998,7 @@ def _solve_block_by_multi_tearing(
     if len(tears) >= len(variables):
         return False, {}, "Tearing bringt keine Reduktion"
 
-    deadline = time.monotonic() + 20.0
+    deadline = time.monotonic() + _time_budget(20.0)
 
     def chain(x):
         values = dict(known_values)
@@ -2086,7 +2114,7 @@ def _solve_block_by_multi_tearing(
         check_values.update(solution)
         pairs = [_residual_and_scale(eq, check_values, context) for eq in equations]
         worst = max(res / max(sc, 1e-300) for res, sc in pairs)
-        if worst < 1e-8 and not _stuck_equations(equations, check_values, variables, context):
+        if worst < _residual_limit(1e-8) and not _stuck_equations(equations, check_values, variables, context):
             solution = _polish_block_solution(equations, check_values, sorted(variables), context)
             converged_starts.add(id(start))
             if _distinct(solutions, solution):
@@ -2476,7 +2504,7 @@ def _solve_overdetermined_block(equations, variables, known_values, context, man
             continue
         values = {**known_values, **solution}
         checks = [eq for eq in equations if eq not in subset]
-        if all(_relative_residual(eq, values, context) < 1e-6 for eq in checks):
+        if all(_relative_residual(eq, values, context) < _residual_limit(1e-6) for eq in checks):
             return True, solution, msg, analysis, subset
         if fallback is None:
             fallback = (True, solution, msg, analysis, subset)
@@ -2803,7 +2831,7 @@ def _solve_block_simultaneously(
 
     # Zeitbudget: ein nicht konvergierender Block darf die GUI nicht minutenlang
     # einfrieren (bis zu 16 Startvarianten mit Stoffwert-Aufrufen)
-    deadline = time.monotonic() + 20.0
+    deadline = time.monotonic() + _time_budget(20.0)
 
     if not equations or not variables:
         return True, {}, "Leerer Block"
@@ -2959,7 +2987,7 @@ def _solve_block_simultaneously(
                 if relative_residual < 1e-4 and not isolated(solution):
                     continue          # Asymptote (eps = 1 - exp(-NTU) mit eps = 1): keine Lösung
 
-                if relative_residual < 1e-8:
+                if relative_residual < _residual_limit(1e-8):
                     result_dict = {var: val for var, val in zip(var_list, polished(solution))}
                     if _distinct(found_solutions, result_dict):
                         found_solutions.append(result_dict)
@@ -2998,7 +3026,7 @@ def _solve_block_simultaneously(
             if relative_residual < 1e-4 and not isolated(solution):
                 continue
 
-            if ier == 1 and relative_residual < 1e-8:
+            if ier == 1 and relative_residual < _residual_limit(1e-8):
                 result_dict = {var: val for var, val in zip(var_list, polished(solution))}
                 return True, result_dict, f"Block gelöst ({n_vars} Variablen)"
 
@@ -3154,7 +3182,7 @@ def _solve_single_unknown_search(equation: str, unknown: str, known_values: Dict
     from scipy.optimize import brentq
 
     # Zeitbudget: unlösbare Gleichungen dürfen die GUI nicht minutenlang einfrieren
-    deadline = time.monotonic() + 10.0
+    deadline = time.monotonic() + _time_budget(10.0)
 
     def values_at(x):
         if chain is not None:
@@ -3210,8 +3238,8 @@ def _solve_single_unknown_search(equation: str, unknown: str, known_values: Dict
             return False
         return max(local) <= 1e-4 * max(abs(f_m), abs(f_p))
 
-    def is_acceptable_root(x, tol=1e-9):
-        return np.isfinite(x) and rel_residual_at(x) < tol
+    def is_acceptable_root(x):
+        return np.isfinite(x) and rel_residual_at(x) < _residual_limit(1e-9)
 
     def is_credible_root(x):
         """
@@ -3253,7 +3281,7 @@ def _solve_single_unknown_search(equation: str, unknown: str, known_values: Dict
         # Fall 1: Gleichung relativ zur Termgröße erfüllt (mehrterminge
         # Gleichungen) UND Umgebung deutlich größer als das Residuum.
         # f_max > 1e-250 schließt Denormal-/Underflow-Plateaus aus.
-        if rel_residual_at(x) < 1e-9 and f_max > 1e-250 and f_x <= 1e-3 * f_max:
+        if rel_residual_at(x) < _residual_limit(1e-9) and f_max > 1e-250 and f_x <= 1e-3 * f_max:
             return True
 
         # Fall 2: |f| wächst BEIDSEITIG deutlich (klassische isolierte
@@ -3556,7 +3584,7 @@ def _solve_single_unknown_search(equation: str, unknown: str, known_values: Dict
             if not np.isfinite(root):
                 continue
             rel = rel_residual_at(root)
-            if rel < 1e-8 or continuous_sign_change(float(root)):
+            if rel < _residual_limit(1e-8) or continuous_sign_change(float(root)):
                 candidates.append((rel, float(root)))
             elif rel < fallback_residual:
                 fallback_root = float(root)
@@ -3588,7 +3616,7 @@ def _solve_single_unknown_search(equation: str, unknown: str, known_values: Dict
             return True, max((vector, root) for d, vector, root in ranked if d <= nearest + tie)[1]
 
     # Beste gefundene Näherung zurückgeben wenn akzeptabel (relativ zur Termgröße)
-    if fallback_root is not None and fallback_residual < 1e-6:
+    if fallback_root is not None and fallback_residual < _residual_limit(1e-6):
         return True, fallback_root
 
     # Fallback: fsolve mit verschiedenen Startwerten

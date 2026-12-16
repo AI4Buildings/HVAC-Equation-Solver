@@ -924,6 +924,9 @@ _add(NUSSELT, 'mixed_opposing', 'Mixed convection, opposing flow', _MIXED, 'nu_m
 _MAREK = "Marek, Nitsche: Praxis der Wärmeübertragung (2007)"
 _STRINGS = "Hottel's crossed-strings method (exact for long surfaces)"
 _TEXTBOOK = "e.g. Incropera et al., Fundamentals of Heat and Mass Transfer; checked by numerical integration"
+_STRIP_ELEMENT = ("Integration of the two-dimensional kernel 1/2·cos β dβ over the plate "
+                  "(β from the normal of the element); checked by numerical integration")
+_CYLINDER_SENSOR = "Reciprocity with plate_cylinder (angle subtended by the plate); checked by numerical integration"
 _LONG = 'Long surfaces (2-D)'
 _FINITE = 'Finite surfaces (3-D)'
 _ELEMENT = 'Small elements'
@@ -1036,6 +1039,32 @@ def _plate_cylinder(R, A, B, H):
     return R / (B - A) * (np.arctan(B / H) - np.arctan(A / H))
 
 
+def _plate_edges(name, A, B, reference):
+    if np.any(np.asarray(A) >= np.asarray(B)):
+        raise ValueError(f"ViewFactor({name}): A ist der Abstand der nahen, B der der fernen "
+                         f"Plattenkante {reference} (A < B)")
+
+
+def _element_plate_parallel(A, B, H):
+    # langes ebenes Flächenelement: dφ = 1/2·cos β dβ, β von der Flächennormale; sin β = x/√(x² + H²)
+    _plate_edges("element_plate_parallel", A, B, "von der Normale des Elements")
+    return 0.5 * (B / np.hypot(B, H) - A / np.hypot(A, H))
+
+
+def _element_plate_perpendicular(H, C):
+    if np.any(np.asarray(C) < 0):
+        raise ValueError(f"ViewFactor(element_plate_perpendicular): C = {_shown(C)} - der Abstand der Platte "
+                         f"vom Element ist nicht negativ (C >= 0)")
+    # die Platte reicht von β = 90° (Fußpunkt in der Ebene des Elements) bis sin β = C/√(C² + H²)
+    return 0.5 * (1 - C / np.hypot(C, H))
+
+
+def _cylinder_plate(A, B, H):
+    # Anteil des Vollwinkels, unter dem die Platte von der Achse aus erscheint (Gegenrichtung von plate_cylinder)
+    _plate_edges("cylinder_plate", A, B, "von der Zylinderachse")
+    return (np.arctan(B / H) - np.arctan(A / H)) / (2 * np.pi)
+
+
 def _plate_cylinder_row(D, L):
     if np.any(np.asarray(D) > np.asarray(L)):
         raise ValueError("ViewFactor(plate_cylinder_row): der Durchmesser D ist größer als die Teilung L")
@@ -1084,6 +1113,31 @@ _add(VIEW_FACTOR, 'plate_cylinder_row', 'Row of long cylinders and large plate',
      _plate_cylinder_row, 'phi_12',
      "φ_12 = 1 - √(1 - (D/L)²) + D/L·arctan√((L/D)² - 1)", "D ≤ L", _TEXTBOOK,
      remark="Surface 1 is the (infinite) plate, surface 2 the row of cylinders.")
+_add(VIEW_FACTOR, 'cylinder_plate', 'Long cylinder (sensor) and parallel plate', _LONG, 'vf_cylinder_plate',
+     (Argument('A', OFFSET, 'distance of the near edge of the plate from the cylinder axis (negative: the plate reaches below the cylinder)', 'A'),
+      Argument('B', OFFSET, 'distance of the far edge of the plate from the cylinder axis', 'B'),
+      _length('H', 'distance of the cylinder axis from the plane of the plate')), _cylinder_plate, 'phi_12',
+     "φ_12 = 1/(2π)·[arctan(B/H) - arctan(A/H)]", "B > A, cylinder radius < H", _CYLINDER_SENSOR,
+     remark="Surface 1 is the cylinder, e.g. a thin sensor for the mean radiant temperature: "
+            "σ·T_r⁴ = Σ φ_1j·J_j. The result does not depend on its radius. "
+            "Reverse direction of plate_cylinder.")
+_add(VIEW_FACTOR, 'element_plate_parallel', 'Long plane element and parallel plate', _LONG,
+     'vf_element_plate_parallel',
+     (Argument('A', OFFSET, 'distance of the near edge of the plate from the normal of the element (negative: the plate reaches past the element)', 'A'),
+      Argument('B', OFFSET, 'distance of the far edge of the plate from the normal of the element', 'B'),
+      _length('H', 'distance of the plate from the element')), _element_plate_parallel, 'phi_12',
+     "φ_12 = 1/2·[B/√(B² + H²) - A/√(A² + H²)]", "H > 0, B > A", _STRIP_ELEMENT,
+     remark="Surface 1 is one side of a long, narrow plane element (strip) parallel to the plate. "
+            "Plane radiant temperature of this side: σ·T_pr⁴ = Σ φ_1j·J_j (radiant temperature asymmetry: "
+            "difference of the two sides).")
+_add(VIEW_FACTOR, 'element_plate_perpendicular', 'Long plane element and perpendicular plate', _LONG,
+     'vf_element_plate_perpendicular',
+     (_length('H', 'height of the plate above the plane of the element'),
+      Argument('C', OFFSET, 'distance of the plate from the element', 'C')),
+     _element_plate_perpendicular, 'phi_12',
+     "φ_12 = 1/2·[1 - C/√(C² + H²)]", "H > 0, C ≥ 0", _STRIP_ELEMENT,
+     remark="Surface 1 is one side of a long, narrow plane element (strip); the plate stands on the plane "
+            "of the element. A plate that begins above this plane: subtract two plates.")
 
 _add(VIEW_FACTOR, 'disks_coaxial', 'Coaxial parallel disks', _FINITE, 'vf_disks_coaxial',
      (_length('R_1', 'radius of disk 1'), _length('R_2', 'radius of disk 2'), _length('L', 'distance')),

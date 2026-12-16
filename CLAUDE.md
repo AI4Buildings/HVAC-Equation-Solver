@@ -53,6 +53,7 @@ equation_solver/
 ├── radiation.py         # Schwarzkörper-Strahlungsfunktionen (Planck, vektorisiert)
 ├── heat_transfer.py     # Nusselt, ViewFactor, Effectiveness, CorrectionFactor: Katalog aller Anordnungen (Rechnung, Texte, Grenzen)
 ├── function_browser.py  # Auswahlfenster mit Skizzen (Schaltfläche Functions)
+├── array_table.py       # Tabelle der Größen mit Index (Reiter Arrays)
 ├── sketches.py          # zeichnet die Skizzen (matplotlib) nach data/sketches/, hell und dunkel
 ├── data/sketches/       # Skizzen als PNG + source.sha256 (erzeugt: python3 sketches.py)
 ├── physical_constants.py  # Konstanten des Programms (sigma#, g#, R# ...) mit Wert und Einheit
@@ -107,7 +108,7 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   soll die Funktionen zeigen
 - **Lokal, nicht in diesem Repo** (`Testbeispiele/` in `.gitignore`, hier nie committen - der Ordner ist ein
   eigenes, privates Git-Repository): 134 Lehrbeispiele mit
-  Lösungsblättern und Testberichten, 10 Funktionsbeispiele (`Testbeispiele/Funktionsbeispiele/`: jede
+  Lösungsblättern und Testberichten, 11 Funktionsbeispiele (`Testbeispiele/Funktionsbeispiele/`: jede
   Anordnung von Nusselt, ViewFactor, Effectiveness, CorrectionFactor in einem Blatt mit unabhängig gerechnetem
   Referenzwert - `Pruefskripte/funktionen_abdeckung.py` meldet eine Anordnung ohne Beispiel),
   `Testbeispiele/PROJEKTSTAND.md` (Stand, Festlegungen, offene
@@ -145,6 +146,10 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   `Stefan_Boltzmann(T)`). Die Einheit einer Konstante macht ein Zahlenblatt nicht zu einem Blatt mit
   Einheiten (`main._sheet_has_units`). Eine Quelle für Menü, Hilfe und README-Tabelle
   (`physical_constants.table_lines`)
+- Vorzeichen vor einer Zahl mit Einheit: auch `+` (`T=+5 °C`, `A=+0.5 m`, `T = +5:5:+20 °C`, EQUILIBRIUM
+  `T=+1000 K`; `units.VALUE_WITH_UNIT_PATTERN` und die Muster der Parameterstudie mit `[+-]?`). Bis 4.4.0
+  ging nur `-`; `+` war in Funktionsargumenten, Parameterstudien und EQUILIBRIUM ein Syntaxfehler (als
+  Vorgabe `T = +5 °C` ging es über "Ausdruck + Einheit"). `a +5 m` und `++5 °C` bleiben Fehler
 - Dezimalkomma wird als Fehler gemeldet (Punkt verwenden); `·` als Malzeichen; `lg` = `log10`;
   Operatoren außerhalb der Sprache (`&`, `|`, `<<`, `~`, `not`) mit Fundstelle (`_UNSUPPORTED_OPERATORS`)
 - **Fallunterscheidung** `IF(a, b, x, y, z)`: x für a < b, y für a = b, z für a > b
@@ -167,11 +172,53 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   Warnung; `main._dimensionless_constants`)
 - Signaturprüfung beim Einlesen: Fluidname, Eigenschafts-/Parameternamen und
   Argumentanzahl aller Funktionen (enthalpy, HumidAir, Eb, sqrt, max, ...)
+- **Größen mit Index, Feld-Zuweisung, FOR, FUNCTION** (Issue #1 von fschittl; Konzept am 16.12.2026 mit
+  dem Nutzer festgelegt - er folgte allen fünf Empfehlungen: `x[3]` als eigener Name statt echter Felder,
+  eigene Schreibweise für die Feld-Zuweisung, `FOR i = 1:10` mit Indexrechnung und Grenze aus einer
+  Vorgabe, Elemente als eigene Ergebniszeilen, Funktionen als Ausdruck in einer Zeile). Alles ist eine
+  **Umformung des Texts vor dem Einlesen** (`parser.prepare_sheet` = `join_continuations` ->
+  `expand_functions` -> `expand_fields`; mehrfach anwendbar, in jedem Einstieg aufgerufen wie `...`) -
+  Löser, Einheiten-Ableitung, Diagnose und Anzeige sehen nur gewöhnliche Größen und Gleichungen und
+  kennen weder Felder noch Schleifen noch eigene Funktionen:
+  - **`x[3]`** ist ein Name wie `x_3`: `mangle_indexed` (in `mangle_keywords`, zuerst) macht daraus
+    `_ix_3_x`, `unmangle`/`display_name` wieder `x[3]`; auch `lambda[2]`, `cp[1]`. Index = ganze Zahl ab 0,
+    EIN Index. Eine Rechnung im Index wird vorher zur Zahl (`_resolve_indices`, `_integer_value`: ganze
+    Zahlen, + - * /, Klammern, ganzzahlige Vorgaben des Blatts wie `N = 10`, in Schleifen die
+    Laufvariable). Es gibt KEIN Feld als Objekt - keine Rechnung über ganze Felder, kein `sum(x)`.
+  - **Feld-Zuweisung** `x[1..3] = [4 5 6] Einheit` (ein Wert je Element, auch über mehrere Zeilen) bzw.
+    `x[1..3] = Wert` (für alle): eine Zeile je Element. **Die Werteliste OHNE Index bleibt die
+    Parameterstudie** (`x = [4 5 6]`) - dieselbe Zeile soll nicht je nach Zusammenhang etwas anderes
+    heißen (Festlegung "keine Umdeutung").
+  - **`FOR i = 1:10` ... `END`** (auch `start:Schritt:ende`, `ENDFOR`, verschachtelt): die Gleichungen
+    des Rumpfs je Wert der Laufvariable; sie ist dort eine Zahl (`x[i+1] = x[i] + i`), wird aber nicht
+    vor `=`, `(` oder `[` ersetzt (Schlüsselwort `n=` eines Aufrufs bleibt). Laufvariable darf weder
+    Einheitenzeichen (m, s, h) noch eine Größe des Blatts sein; leerer Bereich und Schrittweite 0 sind
+    Fehler wie bei Parameterstudien; MINIMIZE/EQUILIBRIUM/REFERENCE stehen nicht in einer Schleife.
+  - Erzeugte Zeilen (Schleife, Feld-Zuweisung) hängen am Ende des Texts, ihre Quellzeilen werden
+    Leerzeilen (Kommentare bleiben) - die Zeilennummern bleiben. `origin` = {neue Zeile: (Zeile im
+    Blatt, Marke)}: Einlesefehler nennen `Zeile 8 (i = 2)` bzw. `Zeile 1 (x[1])`,
+    `diagnostics._source_line_numbers` findet die Zeile im Blatt (mehrere Gleichungen einer Zeile werden
+    einmal genannt, `_format_lines`). Anweisungen lesen über `_statement_lines` (MINIMIZE, VARY, OUT mit
+    Elementen), Startwerte `x[1] = -1` im Block gehen über dieselbe Umbenennung.
+  - **`FUNCTION name(a, b) = Ausdruck`** (eine Zeile, länger mit `...`): `expand_functions` ersetzt jeden
+    Aufruf an Ort und Stelle durch den Ausdruck in Klammern mit eingesetzten Argumenten (ein Name, eine
+    Zahl, eine Zahl mit Einheit ohne Klammern - `p=2 bar` als Stoffwert-Argument; Parameter nicht vor `=`
+    und nicht als erstes Argument eines Stoffwert-/HumidAir-/Wärmeübertragungs-Aufrufs). Verschachtelt
+    bis zur Tiefe 40, Rekursion ist ein Fehler; Name nicht der einer Funktion des Programms. Weil
+    eingesetzt wird, gehen Einheiten und Tearing/Linearität durch die Funktion; **Residuen und Meldungen
+    zeigen den eingesetzten Ausdruck**, nicht den Aufruf. Keine Blöcke mit IF/THEN/ELSE (bewusst: eine
+    eigene Programmiersprache; Fallunterscheidung mit `IF(a, b, x, y, z)`).
+  - Offen bzw. bewusst nicht: zwei Indizes `T[i,j]`, Tabelle je Feld in der Anzeige, Plot über dem Index,
+    Interpolation in Kennlinien-Tabellen.
 - **Namen nur aus a-z, A-Z, 0-9 und _** (`parser._check_ascii_names`): griechische Buchstaben und
   Umlaute (Φ, η, Q_wärme) werden beim Einlesen mit Zeile gemeldet (sonst fielen sie still aus den
   Gleichungen); Einheiten wie µm sind erlaubt
 - `ceil`, `floor`, `round` (z.B. Anzahl Geräte); Einheit wie das Argument. `round` rundet kaufmännisch
   (`parser.commercial_round`: 2.5 -> 3, -2.5 -> -3; Festlegung 10.11.2026, früher numpy zur geraden Zahl)
+- `sign(x)` (Issue #1, 16.12.2026; `parser.sign_function`): -1, 0, 1 - eine Zahl ohne Einheit, welche Einheit
+  x auch hat (`unit_constraints._eval_call` und `_complete_inference`: Ergebnis dimensionslos, das Argument
+  wird nur in sich geprüft); elementweise, NaN und komplexe Zwischenwerte -> NaN. Für den Druckverlust mit
+  Strömungsrichtung `dp = C*V_dot^2*sign(V_dot)`; die Umkehrung (V_dot aus dp) löst die 1-D-Suche
 - **Funktionsname als Größe** (`cp = cp(air, T=T_1, p=p_1)`, danach `cp_2 = cp(...)`): steht der Name
   nicht vor einer Klammer, ist er eine Größe und wird wie ein Schlüsselwort intern umbenannt
   (`mangle_keywords`: `cp` -> `_kw_cp`, Anzeige wieder `cp`). Früher verdrängte der Wert die Funktion im
@@ -195,7 +242,18 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
 - **Fortsetzungszeilen**: eine Gleichung geht in einer offenen Klammer weiter, wenn die Zeile mit
   `(`, `,` oder einem Operator endet bzw. die nächste damit beginnt (`parser._join_bracket_lines`,
   Original für Meldungen ebenso zusammengefügt); eine vergessene `)` ohne Fortsetzung bleibt ein
-  Fehler ihrer Zeile; endet die fehlerhafte Zeile mit einem Operator, nennt die Meldung die Klammerregel
+  Fehler ihrer Zeile; endet die fehlerhafte Zeile mit einem Operator, nennt die Meldung beide Regeln
+- **Fortsetzungszeichen `...`** (Issue #4, 16.12.2026; `parser.join_continuations`): endet der CODE einer
+  Zeile mit drei Punkten (dahinter höchstens Kommentare und Leerzeichen), geht sie in der nächsten weiter.
+  Umgesetzt als Umformung des Texts vor allem anderen: die Fortsetzung rückt in die erste Zeile, die
+  verbrauchten Zeilen werden Leerzeilen (Zeilennummern bleiben), Kommentare bleiben stehen - danach sieht
+  jeder Teil des Programms eine gewöhnliche Zeile (Gleichungen, Wertelisten, MINIMIZE, EQUILIBRIUM,
+  REFERENCE, Einheiten, Meldungen mit der ersten Zeile). Mehrfach anwendbar, daher in jedem Einstieg
+  aufgerufen (`parse_equations`, `parse_equilibria`, `parse_optimization`, `parse_reference_states`,
+  `diagnostics._source_line_numbers`). Was Kommentar ist, sagt `parser.comment_mask` (je Zeichen; derselbe
+  Automat wie `remove_comments`, im Test gegeneinander geprüft) - drei Punkte in einem Kommentar sind Text.
+  `...` mitten in der Zeile bzw. am Ende der letzten Zeile: Meldung "steht nur am Zeilenende"; die Grenzen
+  `a .. b` von VARY (zwei Punkte) sind nicht betroffen
 - **Bezugszustand** `REFERENCE R717 IIR` (eigene Zeile; `parser.parse_reference_states`,
   `thermodynamics.set_reference_states` je Lösungslauf): IIR (h = 200 kJ/kg, s = 1 kJ/(kg K) für
   siedende Flüssigkeit bei 0 °C), ASHRAE (0 bei -40 °C), NBP (0 beim Normalsiedepunkt), DEFAULT
@@ -428,6 +486,21 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   "ungünstige Startwerte"
 - Statuszeile: "Lösung gefunden (14 direkt, 4 iterativ, 2 Blöcke (3+5 Größen))" - intern zerlegte
   Komponenten zählen mit ihren echten gekoppelten Kernen
+- **Einstellbar: Genauigkeit und Zeitlimits** (Issue #2 des Nutzers, 16.12.2026; seine Wahl: "relative
+  Genauigkeit und Zeitbudget", im Settings-Dialog). `solver.RESIDUAL_TOLERANCE` (Vorgabe 1e-8, zulässig
+  1e-12 ... 1e-5): die Annahme-Schwellen der Verfahren stehen dazu in festem Verhältnis
+  (`_residual_limit(default)`: 1e-9 Newton-Wurzel, 1e-8 eingegrenzte Wurzel und Blocklösung, 1e-6 Schließen
+  einer Tearing-Kette und beste Näherung - bei der Vorgabe genau diese Zahlen, Faktor 1.0). Nicht daran
+  gebunden: Prüfgleichungen (`CHECK_TOLERANCE`), Eindeutigkeit/Plateau (1e-12, skalenfrei), Asymptoten-Test.
+  Akzeptierte Lösungen werden wie bisher nachiteriert - gut gestellte Systeme liefern bei jeder Schwelle
+  dieselben Zahlen; sichtbar wird die Schwelle bei schlecht bestimmten Wurzeln (dreifache Wurzel im Test).
+  `solver.SOLVE_TIME_LIMIT` (60 s, zulässig 1 ... 3600 s) und `optimizer.OPTIMIZE_TIME_LIMIT` (120 s); die
+  Teilbudgets (Block 20 s, Einzelgleichung 10 s) wachsen mit einem LÄNGEREN Gesamtlimit im selben Verhältnis
+  (`_time_budget`), mit einem kürzeren bleiben sie. Eine "Anzahl Iterationen" gibt es nicht (Zeitbudgets
+  statt Zählern). Oberfläche: `main.solver_setting_rows` ist die eine Tabelle (Beschriftung, Modul, Bereich,
+  Vorgabe) für Dialog, Prüfung (`set_solver_setting` liefert '' oder die Meldung) und den Vermerk im PDF
+  (`solver_settings_text`, festgehalten beim Lösen in `_solved_settings`). Gilt für die Sitzung (keine
+  Einstellungsdatei, Festlegung 10.11.2026); Settings-Dialog seither zweispaltig (links Anzeige, rechts Solver)
 - **Zeitbudget**: max. ~10 s pro Einzelgleichung und `solver.SOLVE_TIME_LIMIT` = 60 s pro
   Lösungslauf (bzw. pro Punkt einer Parameterstudie). Bei Überschreitung: Teillösung +
   Meldung "Abbruch nach Zeitlimit" mit den offenen Unbekannten; bei einer Teillösung nennt die
@@ -774,7 +847,7 @@ rho = HumidAir(rho_tot, T=25°C, rh=0.5, p_tot=1bar)
   vier Familien (Nu_lam, φ_12, f_1). **Nicht gesetzt wird, was man tippt**: der eingefügte Text für das Blatt
   (`insert_text`), die Schlüsselwörter in der Spalte ARGUMENTS, `FUNCTION_HELP_TEXT` (roh, von den Tests
   gelesen) und die Meldungen.
-- **Ein Katalog** (`heat_transfer.CATALOG`, 28 Nusselt, 17 ViewFactor, 12 Effectiveness, 21 CorrectionFactor)
+- **Ein Katalog** (`heat_transfer.CATALOG`, 28 Nusselt, 20 ViewFactor, 12 Effectiveness, 21 CorrectionFactor)
   ist die Quelle
   für Rechnung, Signaturprüfung (`call_error`), Art der Argumente (`argument_kinds`: number, length,
   offset = Länge mit Vorzeichen, angle), Grenzen (`range_violations`), Hilfe (`help_lines`), README
@@ -804,6 +877,20 @@ rho = HumidAir(rho_tot, T=25°C, rh=0.5, p_tot=1bar)
   Integration geprüft (in 2-D der Kern cos1·cos2/(2r), Strahlverfolgung bei Verdeckung); Rechtecke mit
   gemeinsamer Kante über das Flächenelement integriert (der Kern des Flächenintegrals ist an der Kante
   singulär) und über die Summenregel im Quader.
+  **Strahlungstemperatur in einem Punkt eines langen Raums** (Issue #5 des Nutzers, 16.12.2026; Gruppe
+  "Long surfaces (2-D)", Fläche 1 ist der Fühler bzw. das Element - das Ergebnis geht direkt in die Bilanz
+  σ·T⁴ = Σ φ·J): `cylinder_plate(A, B, H)` = [arctan(B/H) - arctan(A/H)]/(2π), dünner Zylinderfühler für die
+  mittlere Strahlungstemperatur (Gegenrichtung von `plate_cylinder`, unabhängig vom Radius);
+  `element_plate_parallel(A, B, H)` = ½·[B/√(B² + H²) - A/√(A² + H²)] und
+  `element_plate_perpendicular(H, C)` = ½·[1 - C/√(C² + H²)], eine Seite eines langen, schmalen
+  Flächenelements (Strahlungstemperatur eines Halbraums; Differenz beider Seiten = Strahlungsasymmetrie nach
+  ISO 7726/7730). Das ebene Element gewichtet die Richtungen mit cos β (Kern ½·cos β dβ), der Zylinder alle
+  gleich - ein in zwei Hälften geteilter Zylinder ergibt eine kleinere Asymmetrie (im Beispiel -1,70 statt
+  -2,11 K). A, B: Abstände der Plattenkanten von der Normale des Elements bzw. der Zylinderachse (`offset`,
+  negativ = jenseits), C >= 0 (`offset` mit eigener Prüfung, C = 0 ergibt ½). Geprüft: Integration des
+  2-D-Kerns für einen Punkt, Grenzfall der 3-D-Elementfunktionen für große Tiefe (× 2), Doppelintegral
+  Zylinder - Platte für zwei Radien, Gegenseitigkeit mit `plate_cylinder`, Summenregel je Seite im Raum und
+  die Zahlen der Beispielaufgabe (Raum 6 m × 3 m; privates Funktionsbeispiel ViewFactor 03).
 - **ε-NTU** (Tabelle des Nutzers nach Mitchell/Braun 2012): Gegen-/Gleichstrom, Rohrbündel und Kreuzstrom
   mit einem vermischten Strom gegen numerische Lösungen der Bilanzgleichungen (1e-9 und besser).
   `crossflow_unmixed` ist die Näherung der Tabelle (bis rund 4 % neben der exakten Lösung),
@@ -853,7 +940,10 @@ rho = HumidAir(rho_tot, T=25°C, rh=0.5, p_tot=1bar)
   `_convert_heat_transfer_call`, Signaturprüfung mit Zeile und Vorschlag "meinten Sie plate?"), Größen mit
   dem Namen der Funktion gehen wie bei `cp = cp(...)`; `unit_constraints._heat_transfer_arguments`
   (Ergebnis dimensionslos, Längen-Argumente -> m, Kennzahlen dimensionslos, Warnung bei falscher Dimension);
-  `solver._get_eval_context`. Vektorisiert (Parameterstudien), NaN bleibt NaN.
+  `solver._get_eval_context`. Vektorisiert (Parameterstudien), NaN bleibt NaN. Eine Zahl als Argument ist
+  ein SI-Wert, auch mit Vorzeichen (`A=-0.5 m`, `A=-0.5`): `_argument_dimension_warnings` überspringt
+  Zahlen samt Vorzeichen - bis 4.4.0 ergab eine negative Zahl in einem Blatt mit Einheiten die Warnung
+  "hat die Einheit 1" (Zahlen ohne Vorzeichen nicht).
 - **Skizzen** (`sketches.py`, Festlegung 07.12.2026: Python/matplotlib statt PowerPoint): jede Skizze eine
   kleine Funktion aus gemeinsamen Bausteinen (Maßlinie, Strömungspfeile, Flächenmarke, Winkelbogen,
   schiefe Parallelprojektion) im Feld 8 x 6; Sichtfaktoren: Fläche 1 hellrot, Fläche 2 blau (Wunsch des
@@ -1141,6 +1231,20 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
 - Anzeige zusätzlich: eine Temperatur-VARIABLE mit ganzzahligem Exponenten >= 2 (`sigma*T^4`)
   ist absolut (Kelvin-Verhältnisskala); gebrochene Exponenten/Summen als Basis bleiben offen
   (`(T_s - T_inf)^(1/3)`). Damit: `dT_solar = T_ms - T_s` mit T_ms, T_s aus T^4 -> Differenz
+- Anzeige, **Wurzelregel** als Gegenstück dazu (`_temperature_root`, `_root_candidates`, 16.12.2026;
+  ToDo des Nutzers vom 09.12.): die umgestellte Form derselben Gleichung soll denselben Charakter
+  ergeben. Steht eine Temperatur als n-te Wurzel (`x^(1/n)` mit ganzzahligem n >= 2, `sqrt`) eines
+  Ausdrucks OHNE Temperaturgrößen - `T_r = (J/sigma#)^(1/4)`, die Kelvin kommen aus der Einheit einer
+  Größe -, ist sie wie in `sigma#*T_r^4 = J` absolut (gleiche, niedrigste Priorität wie die Potenzregel).
+  Der Nullpunkt-Test entscheidet in einer solchen Gleichung nicht mehr: er hielt die Größe für eine
+  Differenz (sie "verschiebt sich nicht mit"), sie erschien nur in K, und die Auswahl bot kein °C an
+  (Strahlungstemperatur eines Fühlers, Beispiel 2.16). Enthält die Wurzel Temperaturgrößen, folgt der
+  Charakter aus ihnen: alle Differenzen -> Differenz (`sqrt(dT_1*dT_2)`, geometrisches Mittel - erschien
+  bis 4.4.0 als absolute Temperatur: 17,3 K als -255,8 °C), alle absolut -> absolut; gemischt oder offen:
+  keine Aussage. Eine Summe entscheidet davor (`dT = (q/a_2)^(1/2)` mit `T_m = T_a + dT` -> Differenz).
+  Grenze wie bei der Potenzregel: eine NUR als Wurzel stehende Größe mit einem Koeffizienten je K²
+  (`dT = (q/a_2)^(1/2)` ohne weitere Verwendung) wird wie `a_2*dT^2 = q` als absolut gelesen (vorher K;
+  in der Auswahl lässt sich K wählen)
 - Anzeige, vor der Produktregel: **Nullpunkt-Test** mit der Lösung (`_zero_point_candidates`,
   `main._zero_point_evaluator`): eine Gleichung bleibt gültig, wenn der Nullpunkt der
   Temperaturskala verschoben wird - absolute Temperaturen verschieben sich mit, Differenzen
@@ -1250,6 +1354,16 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
 ## GUI-Features
 
 - File: New, Open, Save, Save As (.hes, .txt), Export PDF (Gleichungen und/oder Lösung)
+- **Rückfrage bei ungespeicherten Gleichungen** (Issue #4, 16.12.2026; `main._confirm_discard`): Examples,
+  New, Open und das Schließen (Fensterknopf, File > Exit, macOS Cmd+Q über `::tk::mac::Quit`) ersetzten das
+  Blatt bisher ohne Rückfrage. Gefragt wird nur, wenn der Editor Text enthält, der seit dem Speichern,
+  Öffnen bzw. Einfügen des Beispiels geändert wurde (`_has_unsaved_changes`: Tks `edit_modified`, von
+  `_reset_document_state`, `_save_to_file` und `_insert_example` zurückgesetzt): Ja speichert (Save bzw.
+  Save As) und fährt nur fort, wenn wirklich gespeichert wurde, Nein verwirft, Abbrechen lässt alles stehen.
+  Das Beispielblatt ist ein Blatt OHNE Dateinamen (`current_file = None`) - vorher überschrieb Save nach
+  Examples die zuvor geöffnete Datei mit dem Beispiel. Clear All bleibt ohne Rückfrage (per Undo
+  rückgängig). Tests und Prüfskripte ersetzen `messagebox.askyesnocancel`; die Rückfrage erkennt man am
+  Titel `main.UNSAVED_TITLE`
 - **Konstanten einfügen**: Schaltfläche "Constants ▾" über den Gleichungen bzw. Edit > Insert Constant -
   Menü mit Name, Wert, Einheit, Bedeutung; die Auswahl fügt `name#` an der Schreibmarke ein
   (`insert_constant`)
@@ -1269,6 +1383,14 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   (71-mal öffnen, einfügen, schließen) Rückrufe der Kacheln des nächsten Fensters ("<lambda>() missing 1
   required positional argument"). Die Hilfe-Fenster haben dieselbe Eigenheit der Bibliothek, dort ohne
   beobachtete Folge
+- **Kommentare im Editor blau** (Wunsch des Nutzers 16.12.2026: "im Editor sollten die Kommentare auch
+  eingefärbt sein ... verwende blau"; `main._highlight_comments`, Marke `COMMENT_TAG` am Tk-Textfeld,
+  Farbe `COLORS["comment"]` hell/dunkel): dieselbe Erkennung wie beim Einlesen (`parser.comment_mask`, je
+  Zeichen) - beide Kommentararten, mehrzeilig, ein nicht geschlossener Kommentar bleibt in Textfarbe (so
+  liest ihn auch der Parser). Aktuell gehalten von der Überwachung der Zeilennummern
+  (`_watch_line_numbers`: Text bzw. Erscheinungsbild geändert -> neu färben, höchstens 0.1 s später;
+  `refresh_comment_colors()` sofort, `comment_ranges()` für Tests); die Marke liegt unter der Auswahl.
+  Im PDF ebenfalls blau (`pdf_export.COLORS["comment"]`; Issue #3 verlangte grün, der Nutzer am 16.12.2026: "im PDF auch blau")
 - **Zeilennummern** neben den Gleichungen (`self.line_numbers`, ein tk.Canvas links vom Editor;
   View > Line Numbers bzw. F7, Vorgabe: eingeblendet). Gezeichnet aus `dlineinfo` der sichtbaren Zeilen
   in der Schrift des Editors; `_watch_line_numbers` vergleicht zehnmal je Sekunde eine kleine Signatur
@@ -1291,8 +1413,33 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   `test_gui.py` an den TATSÄCHLICH gezeichneten Farben (`drawn_color_problems`: Tk-Optionen der
   Zeichenflächen, Beschriftungen, Textfelder) - nicht an den Einstellungen der Widgets, die den Fehler
   nicht zeigten
+- **Reiter Arrays** (`array_table.py`, `main._show_arrays`; Wunsch des Nutzers 16.12.2026: "die arrays ...
+  nicht im solution window anzuzeigen sondern einen eigenen Reiter mit einem Table ... zeilen sind dann die
+  nummern und die spalten die variablen ... inkl. einheiten ... schieber ... damit hätte man einen besseren
+  Überblick"): Größen mit Index (`parser.indexed_name`) stehen NICHT in der Ergebnisliste, sondern als
+  Tabelle - Zeilen = Index, Spalten = Größen (alphabetisch), Einheit im Spaltenkopf; in der Liste steht
+  ein anklickbarer Verweis (`arrays_hint`). Der Reiter erscheint nur, wenn das Blatt solche Größen enthält
+  (`CTkTabview.insert(1, ...)`; beim Entfernen Tabelle und Fläche selbst zerstören - `delete` nimmt die
+  Fläche nur aus der Anzeige, ihre Zeichenflächen blieben mit alten Farben bestehen). Das Widget zeichnet
+  auf vier Tk-Zeichenflächen (Ecke, Kopf, Indexspalte, Zellen) wie die Zeilennummern: Kopf und Indexspalte
+  bleiben beim Rollen stehen (gleiche Rollschritte auf allen Flächen), Schieber für Zeilen und Spalten,
+  Mausrad senkrecht und mit Umschalt waagrecht; `redraw()` nach dem Umschalten des Erscheinungsbilds. Es
+  kennt weder Löser noch Einheiten. Einheit einer Spalte: gemeinsame Anzeige-Einheit der Elemente wie in
+  der Liste; Klick auf den Kopf (Marke ▾) öffnet die Auswahl, `set_array_unit` rechnet alle Elemente aus
+  dem SI-Wert der Lösung um. Haben die Elemente verschiedene Einheiten (jedes ist eine eigene Größe),
+  steht die Einheit in der Zelle und der Kopf bleibt leer; ein fehlendes Element ist eine leere Zelle; in
+  einer Parameterstudie zeigt die Zelle die Reihe wie die Liste (`[n× erster→letzter]`). PDF: dieselbe
+  Tabelle (Abschnitt "Arrays"), Elemente einer Studie zusätzlich in der Studientabelle
 - Ergebniszeile: Wert und Einheit werden vor dem Namen eingepasst - bei schmaler Spalte weicht der Name,
-  der Wert wird nie beschnitten (`5.670374e-08` erschien als "670374e-08")
+  der Wert wird nie beschnitten (`5.670374e-08` erschien als "670374e-08"). **Wertespalte**
+  (`_fit_value_column`, 16.12.2026): so breit, wie der längste angezeigte Wert braucht (60 ... 120, für
+  alle Zeilen gleich; nach einer anderen Einheit neu gemessen) - mit den früher festen 120 blieben dem
+  Namen in der schmalen Liste 38 Pixel, und `C_pipe[1]`, `C_pipe[2]`, `C_pipe[3]` erschienen dreimal als
+  "C_pipe" (am Bild des Rohrnetz-Beispiels bemerkt und im Fenster ausgemessen). Reicht der Platz dennoch
+  nicht, wird der Name in der MITTE gekürzt (`main.fitted_name`, `_fit_row_name` am `<Configure>` des
+  Namensfelds - gemessen wird das Namensfeld selbst, sein inneres Textfeld ist bei dem Ereignis noch nicht
+  angeordnet; nur am sichtbaren Fenster, der volle Name steht in `label.full_name`): das Ende bleibt, weil
+  dort steht, was gleichartige Größen unterscheidet (`dp[1]` / `dp[2]`, `DELTAT_pr_h` / `DELTAT_pr_v`)
 - Ergebniszeilen **alphabetisch** nach dem angezeigten Namen (`cp`, `lambda`, `sigma#`, nicht dem internen),
   wie man einen Namen in der Liste sucht (`main.name_sort_key`, Wunsch des Nutzers 2.12.2026): ohne
   Unterschied zwischen Groß- und Kleinschreibung (nach Zeichencodes standen alle Großbuchstaben vor allen
@@ -1300,9 +1447,14 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   gleichem Namen klein vor groß (`m` vor `M`). Dieselbe Reihenfolge im Dialog Initial Values, in der
   Auswahl der Plot-Dialoge (nach den Größen der Studie) und im PDF
 - **PDF-Export** (File > Export PDF: "Equations and Solution..." bzw. Strg+P, "Equations...", "Solution...";
-  `main.export_pdf`, `pdf_export.py`; Wunsch des Nutzers 2.12.2026): Gleichungen mit den Zeilennummern des
-  Editors (lange Zeilen umbrochen, Fortsetzung mit ↪ statt Nummer) und die Lösung, wie das Fenster sie
-  zeigt - Status und Meldung (ungekürzt, `_full_message`), Ergebnisse in den angezeigten Einheiten (auch
+  `main.export_pdf`, `pdf_export.py`; Wunsch des Nutzers 2.12.2026): Gleichungen (lange Zeilen umbrochen,
+  Fortsetzung mit ↪) und die Lösung. Seit Issue #3 (16.12.2026): **Kommentare farbig (blau wie im Editor)**
+  (`pdf_export.Code.comments` = `parser.comment_mask(text)`, je Zeichen; `wrap_code_marked` nimmt die Marken
+  beim Umbrechen mit, `marked_runs` zerlegt die Zeile in Stücke, jedes an der gemessenen Breite des Texts
+  davor gezeichnet) und **Zeilennummern nur auf Wunsch** (Schalter File > Export PDF > Line Numbers,
+  `main.pdf_line_numbers`, Vorgabe aus - die Wahl von Claude; ohne Nummern beginnt der Text am linken Rand,
+  ↪ steht im Einzug der Fortsetzung). `pdf_export` kennt den Parser weiter nicht. Die Lösung erscheint, wie das
+  Fenster sie zeigt - Status und Meldung (ungekürzt, `_full_message`), Ergebnisse in den angezeigten Einheiten (auch
   nach einer Auswahl in der Liste: Wert aus `value_labels`, Einheit aus `unit_dropdowns`), alle Punkte
   einer Parameterstudie als Tabelle (Studiengrößen zuerst; zu breite Tabellen werden geteilt, jede mit
   Punktnummer und Studiengröße; Punkt ohne Lösung "–"), Einheiten-Warnungen, Hinweise, Residuen (ohne
@@ -1388,7 +1540,8 @@ der Struktur (`unit_constraints._resolve_temperature_weights`, ohne Namen):
   Wärmeübertragungs-Anordnungen aus `heat_transfer.help_lines`), Fluid List
   (aus `thermodynamics.FLUID_ALIASES` und der CoolProp-Fluidliste erzeugt - alle 124 Fluide; dazu
   alle IG:-Spezies aus thermo.inp mit Datenbereich, Quelle und Lizenz)
-- Settings: Anzeige-Einheiten (°C/K, bar/Pa, kJ/J, kW/W) wirken sofort auf die Ergebnisse
+- Settings: Anzeige-Einheiten (°C/K, bar/Pa, kJ/J, kW/W) wirken sofort auf die Ergebnisse; rechte Spalte
+  "Solver": relatives Residuum und Zeitlimits (ab dem nächsten Solve, siehe Solver)
 - Einheiten werden als °C, °F, µm angezeigt (intern pint-Namen degC, degF, um)
 
 ## Parameterstudien (Sweep)

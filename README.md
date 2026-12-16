@@ -19,7 +19,9 @@ Equation solver for teaching and rapid calculation of thermodynamic state change
   `gibbs(IG:H2O(L), T=25 °C, p=1 bar)`, `molarmass(IG:CH4)`)
 - **Humid Air**: Psychrometric calculations (`h = HumidAir(h, T=25°C, rh=0.5, p_tot=1bar)`)
 - **Blackbody Radiation**: Planck's radiation functions (`Eb`, `Blackbody`, `Wien`, `Stefan_Boltzmann`)
-- **Heat Transfer Functions**: 28 Nusselt correlations, 17 view factors, 12 heat exchanger
+- **Indexed quantities, loops, functions of the sheet**: `x[3]`, `x[1..3] = [4 5 6] unit`,
+  `FOR i = 1:n ... END`, `FUNCTION name(a, b) = expression` - e.g. for pipe networks
+- **Heat Transfer Functions**: 28 Nusselt correlations, 20 view factors, 12 heat exchanger
   arrangements (ε-NTU) and 21 correction factors of the log mean temperature difference, chosen
   from a window with sketches (`Nu_L = Nusselt(plate, Re=Re_L, Pr=Pr)`,
   `phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)`,
@@ -38,8 +40,9 @@ Equation solver for teaching and rapid calculation of thermodynamic state change
 - **GUI**: Modern CustomTkinter interface with plotting capabilities; display units selectable
   per quantity and in the Settings (°C/K, bar/Pa, kJ/J, kW/W); line numbers beside the equations;
   dark and light mode (white background and black text for a projector)
-- **PDF export**: the equations with their line numbers and the solution (results, parameter study,
-  messages, unit warnings, hints, residuals) as a PDF file, to hand in or to check a calculation later
+- **PDF export**: the equations (comments in blue, line numbers on request) and the solution (results,
+  parameter study, messages, unit warnings, hints, residuals) as a PDF file, to hand in or to check a
+  calculation later
 - **Language**: menus in English, messages and hints in German (teaching use at a German-speaking
   university)
 
@@ -86,8 +89,8 @@ python3 main.py
 
 ## User Interface
 
-- **Left panel**: equation sheet (syntax as below, comments in `{...}` or `"..."`; `#` is not a
-  comment character and is reported - `name#` is a built-in constant). Line numbers beside the
+- **Left panel**: equation sheet (syntax as below, comments in `{...}` or `"..."`, shown in blue; `#` is
+  not a comment character and is reported - `name#` is a built-in constant). Line numbers beside the
   equations (messages name the line; *View > Line Numbers* or F7 hides them). The button
   *Constants* inserts a constant at the cursor
 - **Functions** (button above the equations or *Edit > Insert Function*): a window with a sketch
@@ -95,20 +98,25 @@ python3 main.py
   correction factor F of the log mean temperature difference). Selecting a sketch
   shows the formula, the characteristic length, the range of validity, the arguments and the
   source; *Insert* (or a double click) writes a comment line and the call into the sheet
+- **Right panel**, tab *Arrays* (only if the sheet has indexed quantities such as `x[1]`, `x[2]`): a table
+  with one row per index and one column per quantity
 - **Right panel**, tab *Results*: values in alphabetical order (upper and lower case together,
   numbers by value: `T_2` before `T_10`) with a selectable display unit per quantity, status line
   and messages; tab *Residuals*: equations, blocks and residuals, unit warnings (⚠) and hints (ⓘ)
-- **PDF export** (*File > Export PDF* or Ctrl+P): writes the equations with their line numbers and
+- **PDF export** (*File > Export PDF* or Ctrl+P): writes the equations - comments in blue as in the editor - and
   the solution as shown in the right panel - results in the displayed units, every point of a
   parameter study as a table, messages, unit warnings, hints and residuals - into one PDF (A4), with
   file name, date, program and CoolProp version. Equations or solution can also be exported alone.
-  If the sheet was changed after the last *Solve*, the export offers to solve first; otherwise the
-  PDF states that the results belong to an earlier version of the sheet
+  *File > Export PDF > Line Numbers* adds the line numbers of the editor to the equations (the
+  messages name the line). If the sheet was changed after the last *Solve*, the export offers to
+  solve first; otherwise the PDF states that the results belong to an earlier version of the sheet
+- **Unsaved equations are not lost silently**: before *New*, *Open*, *Examples* or closing the program
+  replace equations that have not been saved, the program asks whether to save them (Yes / No / Cancel)
 - **Undo / redo** in the equation sheet with the keys of the system: Ctrl+Z and Ctrl+Y (or
   Ctrl+Shift+Z) on Windows and Linux, Cmd+Z and Cmd+Shift+Z (or Cmd+Y) on macOS
 - **Menus**: File (`.hes`, `.txt`, Export PDF), Edit (Insert Example, Insert Constant, Insert Function), View (font size
   6-36 pt, Line Numbers, Light Mode), Solve (F5, Initial Values), Plot (plot windows for parameter
-  studies, with zoom/pan/save), Settings (display units), Help (function reference, fluid list with
+  studies, with zoom/pan/save), Settings (display units; solver accuracy and time limits), Help (function reference, fluid list with
   all CoolProp and `IG:` species)
 - **Light / dark mode**: the button ☀ / ☾ in the header, *View > Light Mode (Projector)* or F6
   switches the whole window between the dark scheme and a light one with white background and
@@ -130,6 +138,7 @@ HVAC-Equation-Solver/
 ├── radiation.py         # Blackbody radiation functions
 ├── heat_transfer.py     # Nusselt correlations, view factors, ε-NTU, LMTD correction factors (one catalogue)
 ├── function_browser.py  # Window to choose an arrangement from sketches (button Functions)
+├── array_table.py       # Table of indexed quantities (tab Arrays)
 ├── sketches.py          # Draws the sketches (matplotlib) into data/sketches/, light and dark
 ├── data/sketches/       # Sketches as PNG (generated: python3 sketches.py)
 ├── physical_constants.py  # Built-in constants (sigma#, g#, R#, ...) with value and unit
@@ -156,10 +165,12 @@ HVAC-Equation-Solver/
 
 ## Quick Start
 
-**☰ Examples** (or Edit → Insert Example) loads a sheet that shows the main features: water/steam,
+**☰ Examples** (or Edit → Insert Example) replaces the sheet (after asking, if it holds unsaved
+equations) with one that shows the main features: water/steam,
 humid air, radiation, a heating curve in °C (`value`/`quantity`, temperature spread in K), pipe flow
-with `IF`, an economic insulation thickness with `MINIMIZE`, ammonia with `REFERENCE R717 IIR` and
-ideal gases (heating value of methane, fuel cell voltage, steam reformer with `EQUILIBRIUM`).
+with `IF`, an economic insulation thickness with `MINIMIZE`, ammonia with `REFERENCE R717 IIR`,
+ideal gases (heating value of methane, fuel cell voltage, steam reformer with `EQUILIBRIUM`), heat
+transfer functions and a pipe network with indexed quantities, `FOR` and a function of the sheet.
 Press F5 to solve.
 
 ### Simple Example
@@ -214,8 +225,23 @@ x + y = 10
 x - y = 2
 ```
 
-A long equation may continue on the next line inside an open bracket when the line
-ends with `(`, `,` or an operator:
+A long line continues on the next line when it ends with three dots `...` (a comment may follow
+the dots; this also works for value lists and the statements `MINIMIZE`, `EQUILIBRIUM`):
+
+```
+m_dot = 0.5 kg/s
+c_p = 4180 J/(kg*K)
+T_1 = 20 °C
+T_2 = 60 °C
+U = 4 W/(m^2*K)
+A = 2.5 m^2
+T_amb = 15 °C
+Q_dot = m_dot*c_p*(T_2 - T_1) ...     "heating the water"
+        + U*A*(T_2 - T_amb)           "loss to the surroundings"
+```
+
+Inside an open bracket an equation also continues without the dots, when the line ends with `(`,
+`,` or an operator:
 
 ```
 Re = 5000
@@ -264,6 +290,56 @@ Nu = IF(Re, Re_krit, Nu_lam, Nu_turb, Nu_turb)   {laminar below Re_krit}
 (also written `if(...)`). It can be nested and used in parameter studies. `a`, `b`
 and `x`, `y`, `z` must have the same unit. All arguments are evaluated - the branch
 not chosen must be computable too (no division by zero).
+
+### Indexed Quantities, Loops and Functions of the Sheet
+
+`x[3]` is a quantity of its own, like `x_3` - there are no array objects, so the solver, the units
+and the result list treat every element as an ordinary quantity. Several values are given at once
+with a range on the left; `FOR` repeats equations for every value of a counter; a function of the
+sheet is an expression with a name:
+
+```
+{Three branches of a pipe network: pressure drop with the direction of the flow}
+FUNCTION dp_branch(C, V) = C*V^2*sign(V)
+
+C_pipe[1..3] = [25 312.5 39.06] Pa/(m^3/h)^2     {one value per element}
+C_fit[1..3] = 5 Pa/(m^3/h)^2                      {one value for all elements}
+V_dot[1..3] = [1 0.5 -0.5] m^3/h                  {negative: reverse flow}
+
+FOR i = 1:3
+    C[i] = C_pipe[i] + C_fit[i]
+    dp[i] = dp_branch(C[i], V_dot[i])
+END
+dp_tot = dp[1] + dp[2] + dp[3]
+```
+
+The result is dp[1] = 30 Pa, dp[2] = 79.375 Pa, dp[3] = -11.015 Pa and dp_tot = 98.36 Pa. Elements can
+be unknowns like any other quantity (a junction and two parallel branches with equal pressure drop):
+
+```
+V_dot[1] = 3 m^3/h
+C[2] = 4 Pa/(m^3/h)^2
+C[3] = 1 Pa/(m^3/h)^2
+0 = V_dot[1] - V_dot[2] - V_dot[3]
+C[2]*V_dot[2]^2 = C[3]*V_dot[3]^2
+```
+
+- **Results**: indexed quantities are shown as a table in the tab *Arrays* - rows = index, columns =
+  quantities, the unit in the column head (a click on the head offers the other units for the whole
+  column), with scroll bars for rows and columns; head row and index column stay in place. The list in
+  *Results* keeps the single quantities. The PDF export contains the same table.
+- **Index**: an integer from 0. It may be calculated from integers given in the sheet (`N = 5`, then
+  `x[N]`, `x[N-1]`) and, inside a loop, from the counter (`T[i+1] = T[i] + dT`). One index per quantity.
+- **Values for several elements**: `x[1..3] = [4 5 6] unit` or `x[1..3] = value`. A list *without* an
+  index (`x = [4 5 6]`) stays a parameter study - the sheet is then solved once per value.
+- **FOR**: `FOR i = 1:10`, `FOR i = 1:2:9`, `FOR i = N:-1:1`, closed by `END`. Inside the loop the counter
+  is a number. Loops may be nested; `MINIMIZE`, `EQUILIBRIUM` and `REFERENCE` do not stand inside a loop.
+  Messages name the line of the sheet and the value of the counter (`Zeile 8 (i = 2)`).
+- **FUNCTION**: `FUNCTION name(a, b) = expression` on one line (longer with `...` at the end of the
+  line). Every call is replaced by the expression before the sheet is read, so units are derived and
+  checked as usual and the solver sees an ordinary equation; residuals and messages show the
+  expression. Case distinctions with `IF(a, b, x, y, z)`. Functions may call each other, but not
+  themselves; blocks with several statements are not available.
 
 ### Optimization (MINIMIZE / MAXIMIZE)
 
@@ -578,6 +654,11 @@ The solver uses robust block decomposition:
   values (`T_R - T_G1`) starts near them - sheets work with and without units
 - Time budget of ~10 s per single equation and 60 s per solving run (per point of a parameter
   study); after the limit the partial solution is shown with the open unknowns
+- **Solver settings** (*Settings*, right column; for the running session): the *relative residual*
+  below which an equation counts as solved (default 1e-8, allowed 1e-12 … 1e-5 - the thresholds of
+  the individual methods keep their ratio to it) and the *time limits* per solving run (60 s) and
+  per optimization (120 s); with a longer limit a single block or equation gets more time as well.
+  A PDF export names settings that differ from the defaults
 
 **Note:** A line is only treated as a constant assignment if the left-hand side
 is a bare variable name. `x + 5 = 2`, `sin(alpha) = 0.5` or `x^2 = 9` are
@@ -765,10 +846,12 @@ Two inputs that both describe the water content (`w`, `p_w`, `T_dp`) do not fix 
 and are reported. The function name may be written in any case (`HumidAir`, `humidair`, `HUMIDAIR`).
 
 ### Mathematics
-`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `lg`, `sqrt`, `abs`, `ceil`, `floor`, `round`, `max`, `min`, `IF`, `value`, `quantity`, `pi`
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `lg`, `sqrt`, `abs`, `sign`, `ceil`, `floor`, `round`, `max`, `min`, `IF`, `value`, `quantity`, `pi`
 
-`round` rounds half away from zero (2.5 → 3, −2.5 → −3). Function names are lower case
-(`SIN(30)` is reported with the correct spelling).
+`round` rounds half away from zero (2.5 → 3, −2.5 → −3). `sign(x)` is −1 for x < 0, 0 for x = 0 and
+1 for x > 0 - a plain number, whatever unit x has (pressure drop with the direction of the flow:
+`dp = C*V_dot^2*sign(V_dot)`). Function names are lower case (`SIN(30)` is reported with the correct
+spelling).
 
 ### Constants (`name#`)
 
@@ -862,6 +945,30 @@ phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
   degrees, a quantity with a unit (`30 deg`, `0.5 rad`) is converted.
 - Unknown arguments are solved for like any other unknown: `Re` from `Nu`, `NTU` from `eps`, a
   distance from the view factor.
+- **Radiant temperature at a point of a long room (2-D)**: `cylinder_plate` is the view factor from a
+  thin cylindrical sensor to a surface (mean radiant temperature, σ·T<sub>r</sub>⁴ = Σ φ·J),
+  `element_plate_parallel` and `element_plate_perpendicular` are those of one side of a small plane
+  element (plane radiant temperature; the difference of the two sides is the radiant temperature
+  asymmetry of ISO 7726 / ISO 7730). Surface 1 is the sensor or the element, so the result enters
+  the balance directly. Splitting a cylindrical sensor into two halves instead is not equivalent:
+  a plane element weights the directions with the cosine of the angle to its normal.
+
+```
+{Long room 6 m x 3 m, point 0.5 m from the facade at half height:}
+{upper side of a horizontal plane element - facade, ceiling, back wall}
+F_1 = ViewFactor(element_plate_perpendicular, H=1.5 m, C=0.5 m)
+F_2 = ViewFactor(element_plate_parallel, A=-0.5 m, B=5.5 m, H=1.5 m)
+F_3 = ViewFactor(element_plate_perpendicular, H=1.5 m, C=5.5 m)
+J_1 = 474.4 W/m^2
+J_2 = 421.7 W/m^2
+J_3 = 441.7 W/m^2
+sigma#*T_pr^4 = F_1*J_1 + F_2*J_2 + F_3*J_3
+
+{thin cylindrical sensor at the same point: view factor to the facade}
+F_S1 = ViewFactor(cylinder_plate, A=-1.5 m, B=1.5 m, H=0.5 m)
+```
+
+  F_1 + F_2 + F_3 = 0.3419 + 0.6405 + 0.0176 = 1, T_pr = 23.66 °C, F_S1 = 0.3976.
 - **Range of validity**: outside the range of a correlation the value is still calculated and a
   hint ⓘ names the quantity and the range. What cannot be calculated (Re ≤ 0, an angle outside
   a table, an impossible geometry) is an error.
@@ -880,7 +987,8 @@ phi_12 = ViewFactor(rectangles_parallel, x=5 m, y=4 m, L=2.6 m)
 
 Sources: VDI Heat Atlas (VDI-Wärmeatlas, 11th ed., 2013) for the Nusselt correlations, with
 Churchill/Bernstein (1977), Dittus/Boelter (1930) and Hollands et al. (1976) as alternatives;
-Marek/Nitsche (2007) and Hamilton/Morgan (1952) for the view factors; Mitchell/Braun (2012) for the
+Marek/Nitsche (2007) and Hamilton/Morgan (1952) for the view factors (the plane element and the
+cylindrical sensor in 2-D follow from the kernel ½·cos β dβ and from reciprocity); Mitchell/Braun (2012) for the
 ε-NTU relations. All view factors and ε-NTU relations are checked against independent numerical
 solutions (`test_waermeuebertragung.py`): numerical integration of the radiation exchange, numerical
 solution of the heat exchanger balances. `crossflow_unmixed` is the common approximation (up to
@@ -936,6 +1044,9 @@ check also shows for which stream the constants of the unsymmetric arrangements 
 | `cylinders_parallel` | R_1, R_2, L | Long parallel cylinders |  |
 | `plate_cylinder` | R, A, B, H | Long cylinder and parallel plate | H > R, B > A |
 | `plate_cylinder_row` | D, L | Row of long cylinders and large plate | D ≤ L |
+| `cylinder_plate` | A, B, H | Long cylinder (sensor) and parallel plate | B > A, cylinder radius < H |
+| `element_plate_parallel` | A, B, H | Long plane element and parallel plate | H > 0, B > A |
+| `element_plate_perpendicular` | H, C | Long plane element and perpendicular plate | H > 0, C ≥ 0 |
 | `disks_coaxial` | R_1, R_2, L | Coaxial parallel disks |  |
 | `rectangles_parallel` | x, y, L | Parallel rectangles of equal size |  |
 | `rectangles_perpendicular` | x, y, z | Perpendicular rectangles with a common edge |  |
@@ -998,7 +1109,7 @@ Errors are analysed generically, never by recognising particular equations (mess
 German):
 
 - syntax errors per line with their position (`▶`), e.g. a decimal comma, a non-ASCII name
-  (`η`), a continuation line outside an open bracket
+  (`η`), a continuation line without `...` and outside an open bracket
 - the structure of the system with a Dulmage-Mendelsohn decomposition: which unknowns are
   under-determined, which equations over-determine something - even when the total counts match
 - unknowns that could not be solved numerically, with their lines and the evaluation error of a

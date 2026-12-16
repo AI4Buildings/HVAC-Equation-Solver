@@ -800,6 +800,54 @@ def vf_plate_cylinder_row(k):
     k.dim((1.5, 2.0), (7.4, 2.0), r"$B \rightarrow \infty$", side=-1, off=0.65)
 
 
+@sketch("Long cylinder (sensor) and parallel plate")
+def vf_cylinder_plate(k):
+    axis, y_plate, y_cyl, r = 6.3, 2.5, 4.1, 0.2
+    k.rect(1.2, y_plate - 0.2, 3.4, 0.2, fc=k.c["s2"])
+    k.circle(axis, y_cyl, r, fc=k.c["s1"])
+    k.centerline((axis, 0.75), (axis, 5.0))
+    k.centerline((4.75, y_cyl), (7.2, y_cyl))
+    k.line([(4.6, y_plate), (5.45, y_plate)], color=k.c["dim"], lw=0.7)          # Ebene der Platte
+    k.dim((5.2, y_plate), (5.2, y_cyl), r"$H$", off=0.0, ext=False)
+    k.dim((4.6, y_plate - 0.2), (axis, y_plate - 0.2), r"$A$", side=-1, off=0.6)
+    k.dim((1.2, y_plate - 0.2), (axis, y_plate - 0.2), r"$B$", side=-1, off=1.3)
+    k.tag(7.0, 4.7, 1, k.c["s1"])
+    k.tag(2.3, 3.2, 2, k.c["s2"])
+
+
+def _strip_element(k, x, y, half=0.42):
+    """Langes, schmales Flächenelement im Schnitt (waagrecht) mit Flächennormale nach oben."""
+    k.rect(x - half, y - 0.1, 2 * half, 0.1, fc=k.c["s1"], z=5)
+    k.arrow((x, y), (x, y + 0.8), lw=1.0, scale=8, z=6)
+    k.text(x - half - 0.42, y + 0.36, r"$dA_1$")
+
+
+@sketch("Long plane element and parallel plate")
+def vf_element_plate_parallel(k):
+    x_el, y_el, y_plate = 2.6, 1.6, 4.2
+    k.rect(3.8, y_plate, 3.3, 0.2, fc=k.c["s2"])
+    k.centerline((x_el, 1.0), (x_el, 5.75))                                      # Normale des Elements
+    k.line([(1.05, y_plate), (3.65, y_plate)], color=k.c["dim"], lw=0.7)         # Ebene der Platte
+    k.line([(1.05, y_el), (2.05, y_el)], color=k.c["dim"], lw=0.7)               # Ebene des Elements
+    _strip_element(k, x_el, y_el)
+    k.dim((1.3, y_el), (1.3, y_plate), r"$H$", off=0.0, ext=False)
+    k.dim((x_el, y_plate + 0.2), (3.8, y_plate + 0.2), r"$A$", side=1, off=0.55)
+    k.dim((x_el, y_plate + 0.2), (7.1, y_plate + 0.2), r"$B$", side=1, off=1.2)
+    k.tag(6.3, 3.6, 2, k.c["s2"])
+
+
+@sketch("Long plane element and perpendicular plate")
+def vf_element_plate_perpendicular(k):
+    x_el, y_el, x_plate, height = 2.4, 1.7, 5.8, 3.2
+    k.line([(1.1, y_el), (6.6, y_el)], color=k.c["dim"], lw=0.7)                 # Ebene des Elements
+    k.rect(x_plate, y_el, 0.2, height, fc=k.c["s2"])
+    k.right_angle((x_plate, y_el), (-1, 0), (0, 1), size=0.3)
+    _strip_element(k, x_el, y_el)
+    k.dim((x_el, y_el - 0.1), (x_plate, y_el - 0.1), r"$C$", side=-1, off=0.6)
+    k.dim((x_plate + 0.2, y_el), (x_plate + 0.2, y_el + height), r"$H$", side=-1, off=0.65)
+    k.tag(x_plate - 0.55, y_el + height - 0.5, 2, k.c["s2"])
+
+
 # =====================================================================================================
 # Wärmeübertrager (warmer Strom rot, kalter Strom blau)
 # =====================================================================================================

@@ -79,8 +79,8 @@ print("\n=== Katalog ===")
 # ---------------------------------------------------------------------------
 import sketches
 
-check("Katalog: 28 Nußelt-Korrelationen, 17 Sichtfaktoren, 12 Wärmeübertrager, 21 Korrekturfaktoren",
-      [len(heat_transfer.entries(f)) for f in heat_transfer.FAMILIES] == [28, 17, 12, 21],
+check("Katalog: 28 Nußelt-Korrelationen, 20 Sichtfaktoren, 12 Wärmeübertrager, 21 Korrekturfaktoren",
+      [len(heat_transfer.entries(f)) for f in heat_transfer.FAMILIES] == [28, 20, 12, 21],
       str([len(heat_transfer.entries(f)) for f in heat_transfer.FAMILIES]))
 check("Jede Anordnung hat eine Skizze, Formel, Quelle und Argumente",
       all(e.sketch in sketches.SKETCHES and e.formula and e.source and e.arguments and e.title and e.group
@@ -118,8 +118,8 @@ for entry in CATALOG.values():
             _bad.append(f"{entry.key}: {message} {solution.get(entry.result)} / {direct}")
     except Exception as error:
         _bad.append(f"{entry.key}: {type(error).__name__}: {error}")
-check("Eingefügter Text aller 78 Anordnungen wird gelesen und ergibt den Funktionswert",
-      len(CATALOG) == 78 and not _bad, "; ".join(_bad[:4]))
+check("Eingefügter Text aller 81 Anordnungen wird gelesen und ergibt den Funktionswert",
+      len(CATALOG) == 81 and not _bad, "; ".join(_bad[:4]))
 check("Eingefügter Text: Titel und Definitionen in eigenen Kommentarzeilen, wenn eine Zeile nicht reicht",
       heat_transfer.insert_text(heat_transfer.find('CorrectionFactor', 'crossflow_2rows_cmin_outside')) ==
       "{Cross flow, two tube rows, one pass, C_dot_min outside the tubes}\n"
@@ -377,6 +377,91 @@ for ratio in (0.25, 0.5, 0.8, 1.0):
     check(f"plate_cylinder_row, D/L = {ratio:g} (Strahlverfolgung mit gegenseitiger Verdeckung)",
           close(ViewFactor('plate_cylinder_row', D=ratio, L=1.0), cylinder_row(ratio, 1.0), 1e-4),
           f"{ViewFactor('plate_cylinder_row', D=ratio, L=1.0)} / {cylinder_row(ratio, 1.0)}")
+# --- langes Flächenelement und dünner Zylinder (Fühler) im Schnitt: Fläche 1 ist das Element bzw. der Zylinder ---
+def strip_element(normal, p0, p1, n=4000):
+    """Langes, schmales Flächenelement im Ursprung: Integral cos1*cos2/(2r) ds2 über die Platte p0-p1
+    (der Kern des Doppelintegrals langer Flächen für einen Punkt von Fläche 1; die Platte ist dünn)."""
+    p0, p1 = np.array(p0, float), np.array(p1, float)
+    s, w = gauss(n)
+    d = p1 - p0
+    length = np.hypot(*d)
+    points = p0 + s[:, None] * d
+    r = np.hypot(points[:, 0], points[:, 1])
+    c1 = points @ np.array(normal, float)
+    c2 = np.abs(points @ (np.array([-d[1], d[0]]) / length))
+    return float((np.where(c1 > 0, c1 * c2 / (2 * r ** 3), 0.0) * w * length).sum())
+
+
+for A, B, H, text in ((0.4, 2.0, 0.7, "Platte neben der Normale"), (0.0, 1.0, 1.0, "Kante auf der Normale"),
+                      (-0.5, 5.5, 1.5, "Platte reicht über das Element hinaus"), (-3.0, -1.0, 2.0, "Platte auf der anderen Seite")):
+    check(f"element_plate_parallel, A = {A:g} ({text})",
+          close(ViewFactor('element_plate_parallel', A=A, B=B, H=H), strip_element((0, 1), (A, H), (B, H)), 1e-9),
+          f"{ViewFactor('element_plate_parallel', A=A, B=B, H=H)} / {strip_element((0, 1), (A, H), (B, H))}")
+for H, C in ((1.5, 0.5), (1.5, 5.5), (0.3, 2.0), (2.0, 0.05)):
+    check(f"element_plate_perpendicular, H = {H:g}, C = {C:g}",
+          close(ViewFactor('element_plate_perpendicular', H=H, C=C), strip_element((0, 1), (C, 0), (C, H)), 1e-9),
+          f"{ViewFactor('element_plate_perpendicular', H=H, C=C)} / {strip_element((0, 1), (C, 0), (C, H))}")
+check("element_plate_perpendicular: Platte am Element (C = 0) füllt den halben Halbraum",
+      close(ViewFactor('element_plate_perpendicular', H=1.0, C=0.0), 0.5, 1e-15))
+# Grenzfall der Funktionen für endliche Rechtecke: sehr große Tiefe, beide Hälften (x 2)
+_deep = 1e7
+check("element_plate_parallel = Grenzfall von element_rectangle_parallel für große Tiefe",
+      close(ViewFactor('element_plate_parallel', A=0.4, B=2.0, H=0.7),
+            2 * (ViewFactor('element_rectangle_parallel', a=2.0, b=_deep, c=0.7)
+                 - ViewFactor('element_rectangle_parallel', a=0.4, b=_deep, c=0.7)), 1e-9))
+check("element_plate_perpendicular = Grenzfall von element_rectangle_perpendicular für große Tiefe",
+      close(ViewFactor('element_plate_perpendicular', H=1.5, C=0.5),
+            2 * ViewFactor('element_rectangle_perpendicular', a=1.5, b=_deep, c=0.5), 1e-9))
+# Summenregel in einem Raum mit Rechteckquerschnitt (6 x 3, Punkt bei x = 0.5, y = 1.5): je Seite des Elements 1
+_L, _Hr, _xs, _ys = 6.0, 3.0, 0.5, 1.5
+_up = (ViewFactor('element_plate_perpendicular', H=_Hr - _ys, C=_xs),
+       ViewFactor('element_plate_parallel', A=-_xs, B=_L - _xs, H=_Hr - _ys),
+       ViewFactor('element_plate_perpendicular', H=_Hr - _ys, C=_L - _xs))
+_window = (ViewFactor('element_plate_parallel', A=-_ys, B=_Hr - _ys, H=_xs),
+           ViewFactor('element_plate_perpendicular', H=_xs, C=_Hr - _ys),
+           ViewFactor('element_plate_perpendicular', H=_xs, C=_ys))
+_back = (ViewFactor('element_plate_parallel', A=-_ys, B=_Hr - _ys, H=_L - _xs),
+         ViewFactor('element_plate_perpendicular', H=_L - _xs, C=_Hr - _ys),
+         ViewFactor('element_plate_perpendicular', H=_L - _xs, C=_ys))
+check("Flächenelement im Raum: Summe der Sichtfaktoren je Seite = 1 (oben, Fensterseite, Rückwand)",
+      close(sum(_up), 1.0, 1e-14) and close(sum(_window), 1.0, 1e-14) and close(sum(_back), 1.0, 1e-14),
+      f"{sum(_up)} {sum(_window)} {sum(_back)}")
+check("Flächenelement im Raum: Werte der Beispielaufgabe (4 Stellen)",
+      [round(v, 4) for v in _up] == [0.3419, 0.6405, 0.0176] and [round(v, 4) for v in _window] == [0.9487, 0.0257, 0.0257]
+      and [round(v, 4) for v in _back] == [0.2631, 0.3684, 0.3684], f"{_up} {_window} {_back}")
+# Strahlungstemperaturen der Beispielaufgabe: sigma*T_pr^4 = Summe F*J (Radiositäten auf 0.01 W/m² gegeben)
+_J = {1: 474.40, 2: 421.67, 3: 441.67, 4: 441.44}             # Fassade, Decke, Rückwand, Boden
+_sigma = 5.670374419e-8
+
+
+def _t_pr(parts):
+    return (sum(f * _J[j] for f, j in parts) / _sigma) ** 0.25 - 273.15
+
+
+_t_up = _t_pr(zip(_up, (1, 2, 3)))
+_t_down = _t_pr(zip(_up, (1, 4, 3)))                           # unten wie oben, Boden statt Decke (Punkt auf halber Höhe)
+_t_window = _t_pr(zip(_window, (1, 2, 4)))
+_t_back = _t_pr(zip(_back, (3, 2, 4)))
+check("Beispielaufgabe: Strahlungstemperaturen der Halbräume und Asymmetrie",
+      [round(t, 2) for t in (_t_up, _t_down, _t_window, _t_back)] == [23.66, 25.77, 28.93, 22.67]
+      and round(_t_up - _t_down, 2) == -2.11 and round(_t_window - _t_back, 2) == 6.27,
+      f"{_t_up} {_t_down} {_t_window} {_t_back}")
+# dünner Zylinder: unabhängig vom Radius; gegen das Doppelintegral und über Gegenseitigkeit mit plate_cylinder
+for near, text in ((0.4, "Platte neben dem Zylinder"), (0.0, "Kante unter der Achse"), (-0.5, "Platte reicht unter den Zylinder")):
+    for radius in (0.25, 0.02):
+        check(f"cylinder_plate, A = {near:g}, R = {radius:g} ({text})",
+              close(ViewFactor('cylinder_plate', A=near, B=1.5, H=0.6),
+                    long_surfaces(circle((0, 0.6), radius), strip((-1.5, 0), (-near, 0))), 1e-6),
+              f"{ViewFactor('cylinder_plate', A=near, B=1.5, H=0.6)} / "
+              f"{long_surfaces(circle((0, 0.6), radius), strip((-1.5, 0), (-near, 0)))}")
+    check(f"cylinder_plate, A = {near:g}: Gegenseitigkeit mit plate_cylinder",
+          close(2 * np.pi * 0.25 * ViewFactor('cylinder_plate', A=near, B=1.5, H=0.6),
+                (1.5 - near) * ViewFactor('plate_cylinder', R=0.25, A=near, B=1.5, H=0.6), 1e-14))
+_sensor = (ViewFactor('cylinder_plate', A=-_ys, B=_Hr - _ys, H=_xs), ViewFactor('cylinder_plate', A=-_xs, B=_L - _xs, H=_Hr - _ys),
+           ViewFactor('cylinder_plate', A=-_ys, B=_Hr - _ys, H=_L - _xs), ViewFactor('cylinder_plate', A=-_xs, B=_L - _xs, H=_ys))
+check("Zylinderfühler im Raum: Summe = 1, Werte und Temperatur der Beispielaufgabe",
+      close(sum(_sensor), 1.0, 1e-14) and [round(v, 4) for v in _sensor] == [0.3976, 0.2588, 0.0848, 0.2588]
+      and round(_t_pr(zip(_sensor, (1, 2, 3, 4))), 2) == 25.23, f"{_sensor} {_t_pr(zip(_sensor, (1, 2, 3, 4)))}")
 check("Sichtfaktoren hängen nur von Verhältnissen ab (mm statt m)",
       close(ViewFactor('rectangles_parallel', x=1300, y=700, L=900), ViewFactor('rectangles_parallel', x=1.3, y=0.7, L=0.9), 1e-13))
 check("Sichtfaktoren: Vektoren", np.asarray(ViewFactor('plates_parallel', B=np.array([1.0, 2.0, 4.0]), H=1.0)).shape == (3,))
@@ -1063,6 +1148,26 @@ _units = units_of("B = 2 m\nphi_12 = 0.3\nphi_12 = ViewFactor(plates_parallel, B
 check("Einheiten: unbekannter Abstand ist eine Länge (aus dem Argument)", _units.get('H') == 'm' and _units.get('A') == 'm^2',
       str(_units))
 
+# Flächenelement und Zylinderfühler im Blatt: Einheiten im Aufruf (auch negativ), Größen in mm, Strahlungsbilanz
+ok, sol, msg = pipeline("""F_o2 = ViewFactor(element_plate_parallel, A=-0.5 m, B=5.5 m, H=1.5 m)
+F_o1 = ViewFactor(element_plate_perpendicular, H=1.5 m, C=0.5 m)
+F_o3 = ViewFactor(element_plate_perpendicular, H=1.5 m, C=5.5 m)
+x_S = 500 mm
+h_S = 1500 mm
+L = 6 m
+F_S2 = ViewFactor(cylinder_plate, A=-x_S, B=L - x_S, H=h_S)
+J_1 = 474.40 W/m^2
+J_2 = 421.67 W/m^2
+J_3 = 441.67 W/m^2
+sigma#*T_pr_o^4 = F_o1*J_1 + F_o2*J_2 + F_o3*J_3""")
+check("Im Blatt: Flächenelement und Zylinderfühler mit Einheiten, Strahlungstemperatur einer Seite",
+      ok and close([sol['F_o1'], sol['F_o2'], sol['F_o3']], _up, 1e-12) and close(sol['F_S2'], _sensor[1], 1e-12)
+      and abs(sol['T_pr_o'] - 273.15 - 23.66) < 0.005, f"{msg} {sol}")
+_units = units_of("x_S = 500 mm\nh_S = 1500 mm\nL = 6 m\nF = ViewFactor(cylinder_plate, A=-x_S, B=L - x_S, H=h_S)\n"
+                  "G = ViewFactor(element_plate_perpendicular, H=h_S, C=c)\nG = 0.3")
+check("Einheiten: Sichtfaktor dimensionslos, unbekannter Abstand C ist eine Länge", _units.get('F') == '' and _units.get('c') == 'm',
+      str(_units))
+
 # Wärmeübertrager in der Schreibweise des Skriptums (Gl. 3.1 - 3.12): NTU-Methode, Gegenstrom
 ok, sol, msg = pipeline("""C_dot_h = 2 kW/K
 C_dot_c = 4 kW/K
@@ -1163,6 +1268,12 @@ for text, expected in (
         ("phi = ViewFactor(triangle, w_1=5, w_2=1, w_3=1)", ("kein Dreieck",)),
         ("phi = ViewFactor(plates_parallel, B=-2, H=1)", ("Länge muss positiv",)),
         ("phi = ViewFactor(cylinders_concentric, R_1=1, R_2=2)", ("R_2 ist größer als R_1",)),
+        ("phi = ViewFactor(element_plate_parallel, A=2, B=1, H=1)", ("A < B", "Normale des Elements")),
+        ("phi = ViewFactor(element_plate_parallel, A=0, B=1, H=0)", ("Länge muss positiv",)),
+        ("phi = ViewFactor(element_plate_perpendicular, H=1, C=-0.5)", ("C >= 0",)),
+        ("phi = ViewFactor(cylinder_plate, A=1, B=1, H=1)", ("A < B", "Zylinderachse")),
+        ("phi = ViewFactor(cylinder_plate, R=0.1, A=0, B=1, H=1)", ("unbekanntes Argument 'R'",)),
+        ("phi = ViewFactor(element_plate_parallel, A=1 kg, B=2 m, H=1 m)", ("Einheit 'kg' passt nicht", "erwartet: m")),
         ("eps = Effectiveness(counterflow, NTU=2, C=1.5)", ("zwischen 0 und 1",)),
         ("eps = Effectiveness(shell_tube_n, NTU=2, C=0.5, n=1.5)", ("ganze Zahl",)),
         ("F = CorrectionFactor(gegenstrom, NTU=1, C=1)", ("Zeile 1", "CorrectionFactor: unbekannte Anordnung 'gegenstrom'")),
@@ -1185,6 +1296,24 @@ except Exception as error:
     _warnings = [f"{type(error).__name__}: {error}"]
 check("Einheitenwarnung: Masse als Länge übergeben",
       any('ViewFactor' in w and 'H=' in w and 'kg' in w for w in _warnings), str(_warnings))
+
+
+def unit_warnings(text):
+    eqs, variables, consts, _, orig, uv = parse_equations(text)
+    ok, sol, _ = solve_system(eqs, variables, constants=dict(consts), original_equations=orig)
+    return [w.explanation for w in check_all_unit_consistency(
+        {**consts, **sol}, orig, {v: u.calc_unit for v, u in uv.items() if u.calc_unit})]
+
+
+# eine negative Zahl als Argument ist eine Zahl (SI-Wert) wie eine positive - früher Warnung "hat die Einheit 1"
+for text in ("J = 5 W/m^2\nF = ViewFactor(plate_cylinder, R=0.1 m, A=-0.5 m, B=1 m, H=1 m)\nq = F*J",
+             "R = 0.1 m\nF = ViewFactor(plate_cylinder, R=R, A=-0.5, B=1, H=1)",
+             "J = 5 W/m^2\nF = ViewFactor(element_plate_parallel, A=-(0.5), B=5.5 m, H=1.5 m)\nq = F*J",
+             "J = 5 W/m^2\nF = ViewFactor(cylinder_plate, A=-1500 mm, B=1.5 m, H=0.5 m)\nq = F*J"):
+    check(f"Negative Zahl als Argument ohne Einheitenwarnung: {text.splitlines()[1][4:]}", unit_warnings(text) == [],
+          str(unit_warnings(text)))
+check("Gegenprobe: eine Masse mit Vorzeichen als Länge bleibt eine Warnung",
+      any('kg' in w for w in unit_warnings("m = 2 kg\nF = ViewFactor(plate_cylinder, R=0.1 m, A=-m, B=1 m, H=1 m)")))
 
 print()
 print(f"{len(PASSED)}/{len(PASSED) + len(FAILED)} Tests bestanden")

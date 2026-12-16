@@ -51,7 +51,20 @@ for _name in ("showinfo", "showerror", "showwarning"):
 # Rückfrage des PDF-Exports (lösen vor dem Export?): Antwort None = abbrechen
 ASKED = []
 _next_answer = [None]
-messagebox.askyesnocancel = lambda *a, **k: (ASKED.append(a), _next_answer[0])[1]
+# Rückfrage bei ungespeicherten Gleichungen (Examples, New, Open, Schließen): Antwort False = verwerfen
+UNSAVED = []
+_unsaved_answer = [False]
+
+
+def _ask_yes_no_cancel(*a, **k):
+    if a and a[0] == main.UNSAVED_TITLE:
+        UNSAVED.append(a)
+        return _unsaved_answer[0]
+    ASKED.append(a)
+    return _next_answer[0]
+
+
+messagebox.askyesnocancel = _ask_yes_no_cancel
 
 _next_open_path = [""]
 _next_save_path = [""]
@@ -586,8 +599,8 @@ for block in re.split(r"\n\s*\n", FUNCTION_HELP_TEXT):
     context = []
     for line in block.splitlines():
         code = re.sub(r"\s*\{[^}]*\}\s*$", "", line.strip())
-        if re.match(r"^[A-Za-z_]\w* = [-\d.]+\s*\S*$", code):
-            context.append(code)                     # z.B. T_s = 500 °C
+        if re.match(r"^[A-Za-z_]\w* = [-\d.]+\s*\S*$", code) or code.startswith("FUNCTION "):
+            context.append(code)                     # z.B. T_s = 500 °C; Funktion des Blatts
         elif re.match(r"^[A-Za-z_]\w* = \w+\(.*\)$", code) and "(...)" not in code:
             eqs, variables, consts, _, orig, _ = parse_equations("\n".join(context + [code]))
             ok, sol, msg = solve_system(eqs, variables, {}, constants=consts,
@@ -595,6 +608,8 @@ for block in re.split(r"\n\s*\n", FUNCTION_HELP_TEXT):
             var = code.split("=")[0].strip()
             results[code] = (ok, sol.get(var))
             check(f"Hilfe-Beispiel lösbar: {code}", ok, "" if ok else msg)
+check("Hilfe-Beispiel einer Funktion des Blatts: dp_R(25, -2) = -100",
+      results.get("dp_1 = dp_R(C_1, V_1)") == (True, -100.0), str(results.get("dp_1 = dp_R(C_1, V_1)")))
 h_water = results.get("h = enthalpy(water, T=100 °C, p=1 bar)", (False, 0))[1] or 0
 check("enthalpy(water, 100 °C, 1 bar) ≈ 2675.8 kJ/kg", abs(h_water - 2675766) < 100)
 h_air = results.get("h = HumidAir(h, T=25 °C, rh=0.5, p_tot=1 bar)", (False, 0))[1] or 0
@@ -621,6 +636,20 @@ app._insert_example()
 check("Beispiel-Kopf nennt SI-Einheiten", "p[Pa], h[J/kg]" in get_text())
 app.solve()
 check("Eingebautes Beispiel löst", "SOLUTION FOUND" in app.result_status_label.cget("text"))
+# Beispiel 10: Rohrnetz mit Größen mit Index, Feld-Zuweisung, FOR, FUNCTION und Fortsetzung mit ...
+_rows = [row.winfo_children()[0].cget("text") for row in app.var_rows_container.winfo_children()]
+check("Beispiel: Größen mit Index stehen im Reiter Arrays, nicht in der Ergebnisliste",
+      not any("[" in name or name.startswith("_ix_") for name in _rows) and "dp_sum" in _rows
+      and app.array_table is not None and [column.name for column in app.array_table.columns]
+      == ["C_fit", "C_net", "C_pipe", "dp_net", "V_net"] and app.array_table.indices == [1, 2, 3], str(_rows[:12]))
+app.set_array_unit("dp_net", "Pa")
+app.unit_dropdowns["dp_sum"].set("Pa")
+app._on_unit_changed("dp_sum", "Pa")
+check("Beispiel: Rohrnetz - dp_net[2] = 79.375 Pa, Rückströmung negativ, Summe 98.36 Pa",
+      app.array_table.cell("dp_net", 2) == "79.375" and app.array_table.column("dp_net").unit == "Pa"
+      and app.array_table.cell("dp_net", 3).startswith("-") and abs(shown("dp_sum")[0] - 98.36) < 1e-9
+      and app.array_table.cell("C_net", 3) == "44.06" and app.array_table.column("C_net").unit == "Pa/(m^3/h)^2",
+      f"{app.array_table.cell('dp_net', 2)} {shown('dp_sum')}")
 check("Beispiel: Heizkurve mit value()/quantity() -> T_VL = 65 °C", shown("T_VL") == (65.0, "°C"), str(shown("T_VL")))
 check("Beispiel: Spreizung in K, T_RL = 45 °C, Q = 41.9 kW",
       shown("sigma_w") == (20.0, "K") and shown("T_RL") == (45.0, "°C")
@@ -818,6 +847,28 @@ for text, name, expected in (
     value, unit = shown(name)
     check(f"Nullpunkt-Test: {text.splitlines()[-1][:40]} -> {expected[0]} {expected[1]}",
           unit == expected[1] and abs(value - expected[0]) < 1e-3, f"{value} {unit}")
+# Wurzelregel (Gegenstück zur Potenzregel): eine Temperatur als n-te Wurzel ohne Temperaturgrößen ist absolut
+# wie in der umgestellten Form sigma*T^4 = J - der Nullpunkt-Test hielt sie für eine Differenz (nur K wählbar)
+_t_rad = (450 / 5.670374419e-8) ** 0.25 - 273.15
+for text, name, expected in (
+        ("J = 450 W/m^2\nT_r = (J/sigma#)^(1/4)", "T_r", (_t_rad, "°C")),
+        ("J = 450 W/m^2\nT_r = sqrt(sqrt(J/sigma#))", "T_r", (_t_rad, "°C")),
+        ("J = 450 W/m^2\nsigma#*T_r^4 = J", "T_r", (_t_rad, "°C")),
+        ("F_1 = 0.4\nF_2 = 0.6\nJ_1 = 450 W/m^2\nJ_2 = 420 W/m^2\nT_L = 22 °C\n"
+         "T_r = ((F_1*J_1 + F_2*J_2)/sigma#)^0.25\nT_op = (T_r + T_L)/2", "T_r",
+         ((432 / 5.670374419e-8) ** 0.25 - 273.15, "°C")),
+        ("J_1 = 450 W/m^2\nJ_2 = 420 W/m^2\nT_1 = (J_1/sigma#)^(1/4)\nT_2 = (J_2/sigma#)^(1/4)\ndT = T_1 - T_2", "dT",
+         ((450 / 5.670374419e-8) ** 0.25 - (420 / 5.670374419e-8) ** 0.25, "K")),
+        ("dT_1 = 30 K\ndT_2 = 10 K\ndT_m = sqrt(dT_1*dT_2)", "dT_m", (300 ** 0.5, "K")),
+        ("T_a = 80 °C\nT_b = 20 °C\nT_c = 40 °C\ndT_1 = T_a - T_b\ndT_2 = T_c - T_b\ndT_m = sqrt(dT_1*dT_2)", "dT_m",
+         (1200 ** 0.5, "K"))):
+    solve(text)
+    value, unit = shown(name)
+    check(f"Wurzelregel: {text.splitlines()[-1][:44]} -> {expected[0]:.4g} {expected[1]}",
+          unit == expected[1] and abs(value - expected[0]) < 1e-3, f"{value} {unit}")
+solve("J = 450 W/m^2\nT_r = (J/sigma#)^(1/4)")
+check("Wurzelregel: die Strahlungstemperatur lässt sich in °C und in K anzeigen",
+      {"°C", "K"} <= set(app.unit_dropdowns["T_r"].cget("values")), str(app.unit_dropdowns["T_r"].cget("values")))
 # Auswertungsfehler (Stoffwert außerhalb des Gültigkeitsbereichs, 0/0) erscheinen in der Meldung
 for text, expected in (("p_2 = 90 bar\nh_3 = enthalpy(CO2, p=p_2, x=0)", "critical point"),
                        ("C_r = 1\nNTU = 2\neps = (1-exp(-NTU*(1-C_r)))/(1-C_r*exp(-NTU*(1-C_r)))",
@@ -1515,9 +1566,12 @@ file_menu = app.nametowidget(menubar.entrycget(0, "menu"))
 export_index = [i for i in range(file_menu.index("end") + 1)
                 if file_menu.type(i) == "cascade" and file_menu.entrycget(i, "label") == "Export PDF"]
 export_menu = app.nametowidget(file_menu.entrycget(export_index[0], "menu")) if export_index else None
-check("File > Export PDF mit drei Einträgen (beides, Gleichungen, Lösung)",
-      export_menu is not None and [export_menu.entrycget(i, "label") for i in range(export_menu.index("end") + 1)]
-      == ["Equations and Solution...", "Equations...", "Solution..."])
+check("File > Export PDF: beides, Gleichungen, Lösung und der Schalter Line Numbers",
+      export_menu is not None
+      and [(export_menu.type(i), "" if export_menu.type(i) == "separator" else export_menu.entrycget(i, "label"))
+           for i in range(export_menu.index("end") + 1)]
+      == [("command", "Equations and Solution..."), ("command", "Equations..."), ("command", "Solution..."),
+          ("separator", ""), ("checkbutton", "Line Numbers")])
 
 PDF_SHEET = ("{Erwärmung}\nm = 2 kg\nc = 4.18 kJ/(kg*K)\nT_1 = 20 °C\nT_2 = 60 °C\nQ = m*c*(T_2 - T_1)\n"
              "W = 5 bar\nE = Q + W\nx^2 + y^2 = 25\nx*y = 12\nlambda = 0.04 W/(m*K)\nE_b = Eb(T_2, 5)")
@@ -1535,7 +1589,11 @@ lines = report_lines()
 check("Kopf: Dateiname, Pfad, Programmversion", lines[0] == "Aufgabe 3.hes" and lines[1] == app.current_file
       and f"HVAC Equation Solver {main.__version__}" in lines[2], str(lines[:3]))
 start = lines.index("Equations")
-check("Gleichungen mit den Zeilennummern des Editors",
+check("Vorgabe: Gleichungen ohne Zeilennummern", not app.pdf_line_numbers.get()
+      and lines[start + 1:start + 13] == PDF_SHEET.split("\n"), str(lines[start + 1:start + 13]))
+app.pdf_line_numbers.set(True)              # File > Export PDF > Line Numbers
+lines = report_lines()
+check("Schalter Line Numbers: Gleichungen mit den Zeilennummern des Editors",
       lines[start + 1:start + 13] == [f"{n} {text}" for n, text in enumerate(PDF_SHEET.split("\n"), start=1)],
       str(lines[start + 1:start + 13]))
 check("Status und Meldung der Lösung", "● SOLUTION FOUND" in lines
@@ -1647,6 +1705,29 @@ check("Nicht schreibbares Ziel: Fehlermeldung mit dem gewählten Pfad, Rückgabe
 check("Keine Zwischendateien im Zielordner", not [name for name in os.listdir(TMP) if name.endswith(".tmp")],
       str(os.listdir(TMP)))
 app.current_file = None
+app.pdf_line_numbers.set(False)
+
+# Kommentare in blauer Schrift (beide Arten, mehrzeilig, hinter '...'); lange Zeile ohne Nummern mit Marke
+_comment_sheet = ('a = 1 "Kommentar"\n{zwei\n Zeilen}\nb = 2*a ...   {dritter}\n    + 1\n'
+                  'c = ' + ' + '.join(['a'] * 60) + ' {Ende}')
+set_text(_comment_sheet)
+_commands = [c for page in pdf_export.layout(app._report_blocks(get_text(), True, False, _datetime.now()))
+             for c in page if c[0] == "text" and c[5] == pdf_export.MONO]
+_colored = [(c[3], c[6]) for c in _commands]
+check("PDF: Kommentare blau wie im Editor (helles Erscheinungsbild), Gleichungen in Textfarbe",
+      _colored[:8] == [("a = 1", "text"), ('"Kommentar"', "comment"), ("{zwei", "comment"), ("Zeilen}", "comment"),
+                       ("b = 2*a ...", "text"), ("{dritter}", "comment"), ("+ 1", "text"),
+                       (_colored[7][0], "text")]
+      and _colored[-1] == ("{Ende}", "comment") and pdf_export.COLORS["comment"] == main.COLORS["comment"][0],
+      str(_colored))
+_xs = sorted({round(c[1], 1) for c in _commands})
+check("PDF ohne Zeilennummern: Text beginnt am linken Rand; umbrochene Zeile mit Marke ↪",
+      _xs[0] == round(pdf_export.LEFT, 1) and (pdf_export.CONTINUATION, "dim") in _colored
+      and "".join(text for text, color in _colored if color == "text").replace(" ", "").endswith("+a" * 59),
+      f"{_xs[:3]} {_colored[-4:]}")
+written, path = export_to("kommentare.pdf", solution=False)
+check("PDF mit Kommentaren geschrieben", written is True and pdf_pages(path) == 1)
+app.new_file()
 
 # ---------------------------------------------------------------------------
 print("\n=== Funktionsauswahl: Nusselt, ViewFactor, Effectiveness, CorrectionFactor ===")
@@ -1681,7 +1762,7 @@ check("Auswahlfenster hell (offen umgeschaltet): nichts bleibt dunkel", drawn_co
 app.toggle_theme()
 app.update()
 check("Erneuter Aufruf holt das offene Fenster, kein zweites", app.show_function_browser(_ht.VIEW_FACTOR) is browser
-      and len(browser.tiles) == 17 and browser.entry.family == _ht.VIEW_FACTOR)
+      and len(browser.tiles) == 20 and browser.entry.family == _ht.VIEW_FACTOR)
 browser.show(_ht.EFFECTIVENESS)
 app.update()
 _details_eps = browser.details.get("1.0", "end-1c")
@@ -1863,6 +1944,288 @@ check("Hilfe: Abschnitt HEAT TRANSFER FUNCTIONS mit jeder Anordnung",
       "HEAT TRANSFER FUNCTIONS:" in FUNCTION_HELP_TEXT
       and all(f"  {_ht.signature(entry)}" in FUNCTION_HELP_TEXT.replace("\n      ", " ") or
               _ht.signature(entry) in FUNCTION_HELP_TEXT for entry in _ht.CATALOG.values()))
+
+# ---------------------------------------------------------------------------
+print("\n=== Reiter Arrays: Größen mit Index als Tabelle ===")
+# ---------------------------------------------------------------------------
+import array_table as _array_table
+
+
+def _tab_names():
+    """Karteireiter in der angezeigten Reihenfolge."""
+    return list(app.tab_view._segmented_button.cget("values"))
+
+
+_NET = ("FUNCTION dp_branch(C, V) = C*V^2*sign(V)\nC_pipe[1..3] = [25 312.5 39.06] Pa/(m^3/h)^2\n"
+        "C_fit[1..3] = 5 Pa/(m^3/h)^2\nV_dot[1..3] = [1 0.5 -0.5] m^3/h\nFOR i = 1:3\n"
+        "    C[i] = C_pipe[i] + C_fit[i]\n    dp[i] = dp_branch(C[i], V_dot[i])\nEND\ndp_tot = dp[1] + dp[2] + dp[3]")
+solve("x = 1\ny = 2*x")
+check("Blatt ohne Größen mit Index: kein Reiter Arrays, kein Verweis",
+      app.arrays_tab is None and _tab_names() == ["Results", "Residuals"] and not app.arrays_hint.winfo_manager())
+solve(_NET)
+_table = app.array_table
+check("Blatt mit Feldern: Reiter Arrays zwischen Results und Residuals, Verweis in der Ergebnisliste",
+      _tab_names() == ["Results", "Arrays", "Residuals"] and _table is not None
+      and app.arrays_hint.cget("text") == "▸ 5 indexed quantities (15 values): tab Arrays"
+      and bool(app.arrays_hint.winfo_manager()), f"{_tab_names()} {app.arrays_hint.cget('text')}")
+check("Ergebnisliste: nur die Einzelgrößen", shown_rows() == ["dp_tot"], str(shown_rows()))
+check("Tabelle: Spalten = Größen (alphabetisch), Zeilen = Index",
+      [column.name for column in _table.columns] == ["C", "C_fit", "C_pipe", "dp", "V_dot"] and _table.indices == [1, 2, 3])
+check("Tabelle: Werte wie in der Ergebnisliste, Einheit im Spaltenkopf",
+      [_table.cell("C_pipe", k) for k in (1, 2, 3)] == ["25", "312.5", "39.06"] and _table.column("C_pipe").unit == "Pa/(m^3/h)^2"
+      and _table.cell("dp", 2) == "0.00079375" and _table.column("dp").unit == "bar"
+      and _table.cell("V_dot", 3) == "-0.5" and _table.column("V_dot").unit == "m^3/h",
+      str({column.name: (column.unit, column.cells) for column in _table.columns}))
+check("Tabelle gezeichnet: Kopf mit Namen und Einheiten (▾ = wählbar), Indexspalte, 15 Zellen",
+      _table.drawn_texts("corner") == ["#"] and _table.drawn_texts("index") == ["1", "2", "3"]
+      and len(_table.drawn_texts("body")) == 15 and "dp" in _table.drawn_texts("header")
+      and "bar" + _array_table.CHOICE_MARK in _table.drawn_texts("header"), str(_table.drawn_texts("header")))
+app.set_array_unit("dp", "Pa")
+check("Andere Einheit für eine Spalte: alle Elemente umgerechnet, die übrigen Spalten bleiben",
+      [_table.cell("dp", k) for k in (1, 2, 3)] == ["30", "79.375", "-11.015"] and _table.column("dp").unit == "Pa"
+      and _table.cell("C_pipe", 2) == "312.5" and "Pa" + _array_table.CHOICE_MARK in _table.drawn_texts("header"),
+      str([_table.cell("dp", k) for k in (1, 2, 3)]))
+_left, _right = _table._spans[[column.name for column in _table.columns].index("dp")]
+check("Klick auf einen Spaltenkopf trifft die Spalte; ihre Auswahl enthält Pa und bar",
+      _table.column_at((_left + _right) / 2).name == "dp" and {"Pa", "bar"} <= set(_table.column("dp").choices)
+      and _table.column_at(10 ** 6) is None)
+_colors = lambda light: [str(canvas.cget("background")).lower() for canvas in (_table.corner, _table.header, _table.index, _table.body)]
+_dark = _colors(False)
+check("Tabelle dunkel: Flächen in den Farben des Erscheinungsbilds",
+      _dark == [main.COLORS["bg_frame"][1]] * 3 + [main.COLORS["bg_input"][1]]
+      and {_table.body.itemcget(item, "fill").lower() for item in _table.body.find_all() if _table.body.type(item) == "text"}
+      == {main.COLORS["value"][1]}, str(_dark))
+app.toggle_theme(light=True)
+check("Tabelle hell (offen umgeschaltet): Flächen und Schrift umgefärbt",
+      _colors(True) == [main.COLORS["bg_frame"][0]] * 3 + [main.COLORS["bg_input"][0]]
+      and {_table.body.itemcget(item, "fill").lower() for item in _table.body.find_all() if _table.body.type(item) == "text"}
+      == {main.COLORS["value"][0]}, str(_colors(True)))
+app.toggle_theme(light=False)
+check("PDF: Größen mit Index als Tabelle mit Einheiten (gewählte Einheit Pa), nicht in der Liste der Einzelwerte",
+      "Arrays (5)" in report_lines() and "Results (1)" in report_lines()
+      and any(line.split() == ["#", "C", "C_fit", "C_pipe", "dp", "V_dot"] for line in report_lines())
+      and any(line.split() == ["2", "317.5", "5", "312.5", "79.375", "0.5"] for line in report_lines()),
+      str([line for line in report_lines() if "317.5" in line or line.startswith(("#", "Arrays"))]))
+app.temp_display_unit.set("K")
+app.update()
+check("Wechsel einer Anzeige-Einstellung baut auch ein Blatt nur aus Feldern neu auf (Tabelle bleibt)",
+      app.array_table is not None and app.array_table.cell("C_pipe", 2) == "312.5")
+app.temp_display_unit.set("degC")
+app.update()
+solve("x[1..3] = [1 2 3] m\ny[2] = 5 kg\nz[1] = 1 m\nz[2] = 2 kg\ns = x[1] + x[3]")
+_table = app.array_table
+check("Fehlendes Element: leere Zelle; verschiedene Einheiten in einer Größe: Einheit in der Zelle, Kopf ohne",
+      _table.cell("y", 1) == "" and _table.cell("y", 2) == "5" and _table.column("y").unit == "kg"
+      and _table.column("z").unit == "" and [_table.cell("z", k) for k in (1, 2)] == ["1 m", "2 kg"]
+      and _table.column("z").choices == [] and _table.indices == [1, 2, 3],
+      str({column.name: (column.unit, column.cells) for column in _table.columns}))
+solve("p = 1:3\nFOR i = 1:2\n y[i] = i*p\nEND")
+check("Parameterstudie: jede Zelle zeigt die Reihe wie die Ergebnisliste (erster → letzter Wert)",
+      app.array_table.cell("y", 2) == "[3× 2→6]" and shown_rows() == ["p"], app.array_table.cell("y", 2))
+solve("FOR i = 1:60\n x[i] = i\n y[i] = 2*i\nEND")
+_table = app.array_table
+_table._yview("moveto", 1.0)
+app.update()
+check("Viele Zeilen: Rollbereich aus der Zeilenzahl, Indexspalte rollt mit den Zellen",
+      len(_table.indices) == 60 and float(_table.body.cget("scrollregion").split()[3]) == 60 * _table._row_height
+      and abs(_table.index.yview()[0] - _table.body.yview()[0]) < 1e-9, f"{_table.index.yview()} {_table.body.yview()}")
+solve("x = 1\ny = 2*x")
+check("Danach ein Blatt ohne Felder: Reiter und Verweis verschwinden wieder",
+      app.arrays_tab is None and app.array_table is None and _tab_names() == ["Results", "Residuals"]
+      and not app.arrays_hint.winfo_manager())
+solve(_NET)
+app.tab_view.set("Arrays")
+app.clear_all()
+check("Clear bei offenem Reiter Arrays: zurück zu Results, Reiter entfernt",
+      app.arrays_tab is None and app.tab_view.get() == "Results")
+
+# ---------------------------------------------------------------------------
+print("\n=== Namen in einer schmalen Ergebnisspalte ===")
+# ---------------------------------------------------------------------------
+_width = lambda text: 7 * len(text)                    # Festbreite genügt für die Regel
+check("Passender Name bleibt, wie er ist; ein kurzer wird durch das Kürzen nicht länger",
+      main.fitted_name("C_pipe[1]", 100, _width) == "C_pipe[1]" and main.fitted_name("ab", 5, _width) == "ab"
+      and main.fitted_name("x[1]", 5, _width) == "x[1]")
+check("Zu langer Name mit Index: in der Mitte gekürzt, der Index bleibt (dreimal verschieden)",
+      [main.fitted_name(f"C_pipe[{k}]", 50, _width) for k in (1, 2, 12)] == ["C_p…[1]", "C_p…[2]", "C_…[12]"],
+      str([main.fitted_name(f"C_pipe[{k}]", 50, _width) for k in (1, 2, 12)]))
+check("Zu langer Name ohne Index: das Ende bleibt (T_pr_xp und T_pr_xm unterscheidbar)",
+      main.fitted_name("DELTAT_pr_h", 56, _width) == "DELT…r_h" and main.fitted_name("DELTAT_pr_v", 56, _width) == "DELT…r_v"
+      and all(_width(main.fitted_name("DELTAT_pr_h", w, _width)) <= max(w, 28) for w in range(20, 90, 7)))
+solve("C[1..2] = [5 25] Pa/(m^3/h)^2\nV = 2 m^3/h\ndp = C[2]*V^2")
+_widths = {int(label.cget("width")) for label in app.value_labels.values()}
+check("Wertespalte so breit wie der längste Wert braucht, für alle Zeilen gleich (früher fest 120)",
+      len(_widths) == 1 and 60 <= min(_widths) < 120, str(_widths))
+solve("P = 123456789.123 W\nx = 2*P")
+app.unit_dropdowns["x"].set("W")
+app._on_unit_changed("x", "W")
+_wide = {int(label.cget("width")) for label in app.value_labels.values()}
+check("Längerer Wert nach anderer Einheit: die Spalte wächst mit (der Wert wird nie beschnitten)",
+      len(_wide) == 1 and min(_wide) > min(_widths) and shown("x")[1] == "W"
+      and abs(shown("x")[0] - 246913578.246) < 1e-6 * 246913578.246, f"{_wide} {shown('x')}")
+check("Ergebniszeile merkt sich den vollen Namen (verstecktes Fenster: nichts gekürzt)",
+      all(getattr(row.winfo_children()[0], "full_name", None) == row.winfo_children()[0].cget("text")
+          for row in app.var_rows_container.winfo_children()) or not app.var_rows_container.winfo_children())
+
+# ---------------------------------------------------------------------------
+print("\n=== Kommentare im Editor in Blau ===")
+# ---------------------------------------------------------------------------
+import time as _time_module
+app.new_file()
+set_text('a = 1 "eins"\n{zwei\nZeilen} b = 2\nc = 3 {Rohr 1/2" }\nd = 4 {offen')
+app.refresh_comment_colors()
+check("Editor: beide Kommentararten und mehrzeilige Kommentare gefärbt; ein offener Kommentar bleibt Text",
+      app.comment_ranges() == [("1.6", "1.12"), ("2.0", "2.5"), ("3.0", "3.7"), ("4.6", "4.18")], str(app.comment_ranges()))
+_box = app.equations_text._textbox
+check("Editor: Kommentare im Blau des Erscheinungsbilds (dunkel), Text in Textfarbe",
+      str(_box.tag_cget(main.COMMENT_TAG, "foreground")) == main.theme_color("comment") == main.COLORS["comment"][1]
+      and main.COLORS["comment"][1] != main.COLORS["text"][1], str(_box.tag_cget(main.COMMENT_TAG, "foreground")))
+app.toggle_theme(light=True)
+check("Editor: nach dem Umschalten das Blau des hellen Erscheinungsbilds",
+      str(_box.tag_cget(main.COMMENT_TAG, "foreground")) == main.COLORS["comment"][0]
+      and len(app.comment_ranges()) == 4)
+app.toggle_theme(light=False)
+set_text('x = 1 {neu}\ny = 2*x')
+_end = _time_module.time() + 0.5
+while _time_module.time() < _end:                # die Überwachung vergleicht zehnmal je Sekunde
+    app.update()
+    _time_module.sleep(0.02)
+check("Editor: geänderter Text wird von selbst neu gefärbt", app.comment_ranges() == [("1.6", "1.11")],
+      str(app.comment_ranges()))
+_box.insert("2.0", "{")                           # Kommentar beim Tippen geöffnet, dann geschlossen
+app.refresh_comment_colors()
+_open = app.comment_ranges()
+_box.insert("2.end", "}")
+app.refresh_comment_colors()
+check("Editor: erst mit der schließenden Klammer wird die Zeile zum Kommentar",
+      _open == [("1.6", "1.11")] and app.comment_ranges() == [("1.6", "1.11"), ("2.0", "2.9")], f"{_open} {app.comment_ranges()}")
+set_text("p = 1 bar\ny = 2*p")
+app.refresh_comment_colors()
+check("Editor: Blatt ohne Kommentare - nichts gefärbt", app.comment_ranges() == [])
+app.new_file()
+
+# ---------------------------------------------------------------------------
+print("\n=== Settings > Solver: Genauigkeit und Zeitlimits (Issue #2) ===")
+# ---------------------------------------------------------------------------
+import optimizer as _optimizer_module
+main.reset_solver_settings()
+check("Vorgaben: relatives Residuum 1e-8, 60 s je Lösungslauf, 120 s je Optimierung; kein Vermerk",
+      (main.solver_setting("tolerance"), main.solver_setting("time_limit"), main.solver_setting("optimize_time_limit"))
+      == (1e-8, 60.0, 120.0) and main.solver_settings_text() == "")
+check("Gültige Eingaben werden übernommen (Text mit Leerzeichen, Großschreibung)",
+      main.set_solver_setting("tolerance", " 1E-6 ") == "" and _solver_module.RESIDUAL_TOLERANCE == 1e-6
+      and main.set_solver_setting("time_limit", "300") == "" and _solver_module.SOLVE_TIME_LIMIT == 300.0
+      and main.set_solver_setting("optimize_time_limit", 240) == "" and _optimizer_module.OPTIMIZE_TIME_LIMIT == 240.0)
+_rejected = [(key, text) for key, text in (("tolerance", "abc"), ("tolerance", ""), ("tolerance", "0"), ("tolerance", "1e-3"),
+                                           ("tolerance", "nan"), ("tolerance", "1,5e-8"), ("tolerance", "-1e-8"),
+                                           ("time_limit", "0.5"), ("time_limit", "5000"), ("optimize_time_limit", "inf"))
+             if not main.set_solver_setting(key, text)]
+check("Unzulässige Eingaben: Meldung, der bisherige Wert bleibt", not _rejected
+      and (_solver_module.RESIDUAL_TOLERANCE, _solver_module.SOLVE_TIME_LIMIT, _optimizer_module.OPTIMIZE_TIME_LIMIT)
+      == (1e-6, 300.0, 240.0) and "allowed range 1e-12 ... 1e-05" in main.set_solver_setting("tolerance", "1")
+      and "is not a number" in main.set_solver_setting("time_limit", "sechzig"), str(_rejected))
+check("Vermerk nennt die geänderten Einstellungen mit der Vorgabe",
+      main.solver_settings_text() == "Solver settings: relative residual 1e-06 (default 1e-08), time limit per solve "
+      "300 s (default 60 s), time limit per optimization 240 s (default 120 s)", main.solver_settings_text())
+solve("x^2 + y^2 = 25\nx*y = 12")
+check("PDF: geänderte Einstellungen des Lösers stehen bei der Lösung",
+      any(line.startswith("Solver settings: relative residual 1e-06") for line in report_lines()),
+      str(report_lines()[:8]))
+main.reset_solver_settings()
+check("Zurücksetzen: Vorgaben; das PDF der alten Lösung nennt weiter, womit gelöst wurde",
+      (_solver_module.RESIDUAL_TOLERANCE, _solver_module.SOLVE_TIME_LIMIT, _optimizer_module.OPTIMIZE_TIME_LIMIT)
+      == (1e-8, 60.0, 120.0) and any(line.startswith("Solver settings:") for line in report_lines()))
+solve("x^2 + y^2 = 25\nx*y = 12")
+check("Mit den Vorgaben gelöst: kein Vermerk im PDF", not any(line.startswith("Solver settings:") for line in report_lines()))
+_settings = open_dialog(app.show_settings)
+app.update()
+_fields = getattr(_settings, "solver_entries", {})
+check("Settings-Dialog: Felder des Lösers mit den aktuellen Werten, Anzeige-Einstellungen daneben",
+      {key: entry.get() for key, entry in _fields.items()}
+      == {"tolerance": "1e-08", "time_limit": "60", "optimize_time_limit": "120"}
+      and len([w for w in all_children(_settings) if isinstance(w, ctk.CTkRadioButton)]) == 8,
+      str({key: entry.get() for key, entry in _fields.items()}))
+for _key, _text in (("tolerance", "1e-10"), ("time_limit", "sechzig"), ("optimize_time_limit", "200")):
+    _fields[_key].delete(0, "end")
+    _fields[_key].insert(0, _text)
+dialog_button(_settings, "Close").invoke()
+app.update()
+check("Close übernimmt gültige Eingaben, die unzulässige nicht",
+      (_solver_module.RESIDUAL_TOLERANCE, _solver_module.SOLVE_TIME_LIMIT, _optimizer_module.OPTIMIZE_TIME_LIMIT)
+      == (1e-10, 60.0, 200.0) and not _settings.winfo_exists())
+_settings = open_dialog(app.show_settings)
+app.update()
+check("Dialog zeigt beim Öffnen die geltenden Werte", _settings.solver_entries["tolerance"].get() == "1e-10"
+      and _settings.solver_entries["optimize_time_limit"].get() == "200")
+dialog_button(_settings, "Defaults").invoke()
+app.update()
+check("Defaults setzt Werte und Felder zurück",
+      (_solver_module.RESIDUAL_TOLERANCE, _optimizer_module.OPTIMIZE_TIME_LIMIT) == (1e-8, 120.0)
+      and _settings.solver_entries["tolerance"].get() == "1e-08")
+dialog_button(_settings, "Close").invoke()
+app.update()
+main.reset_solver_settings()
+
+# ---------------------------------------------------------------------------
+print("\n=== Rückfrage bei ungespeicherten Gleichungen (Examples, New, Open, Schließen) ===")
+# ---------------------------------------------------------------------------
+_unsaved_answer[0] = False
+app.new_file()
+app.current_file = None
+UNSAVED.clear()
+app._insert_example()
+check("Leeres Blatt: Examples ohne Rückfrage", not UNSAVED and "Example 1" in get_text())
+app._insert_example()
+app.new_file()
+check("Unverändertes Beispiel: Examples und New ohne Rückfrage", not UNSAVED and get_text() == "")
+app.equations_text.insert("1.0", "x = 1\ny = 2*x")
+_unsaved_answer[0] = None                               # Abbrechen
+app._insert_example()
+check("Geänderte Gleichungen: Examples fragt; Abbrechen lässt das Blatt stehen",
+      len(UNSAVED) == 1 and get_text() == "x = 1\ny = 2*x" and UNSAVED[0][1].startswith("Inserting the example"),
+      str(UNSAVED))
+_open_calls.clear()
+_next_open_path[0] = path_b
+app.new_file()
+app.open_file()
+check("New und Open fragen ebenso; Abbrechen: Blatt bleibt, kein Dateidialog",
+      len(UNSAVED) == 3 and get_text() == "x = 1\ny = 2*x" and not _open_calls, f"{len(UNSAVED)} {_open_calls}")
+app._on_close()
+check("Schließen fragt; Abbrechen: das Fenster bleibt",
+      len(UNSAVED) == 4 and "before closing" in UNSAVED[-1][1] and app.winfo_exists() and get_text() == "x = 1\ny = 2*x")
+_path_u = os.path.join(TMP, "ungespeichert.hes")
+_next_save_path[0] = _path_u
+_unsaved_answer[0] = True                               # Ja: speichern
+app._insert_example()
+with open(_path_u, encoding="utf-8") as f:
+    check("Ja: das Blatt wird gespeichert, dann ersetzt", f.read() == "x = 1\ny = 2*x" and "Example 1" in get_text())
+check("Das Beispiel ist ein Blatt ohne Dateinamen (Save überschreibt die Datei davor nicht)",
+      app.current_file is None and app.file_label.cget("text") == "Unsaved")
+set_text("z = 3")
+_next_save_path[0] = ""                                 # Ja, aber im Dateidialog abgebrochen
+UNSAVED.clear()
+app.new_file()
+check("Ja, aber nicht gespeichert (Dateidialog abgebrochen): das Blatt bleibt", len(UNSAVED) == 1 and get_text() == "z = 3")
+_unsaved_answer[0] = False                              # Nein: verwerfen
+app.new_file()
+check("Nein: das Blatt wird verworfen", len(UNSAVED) == 2 and get_text() == "")
+set_text("q = 4")
+_path_s = os.path.join(TMP, "gespeichert.hes")
+_next_save_path[0] = _path_s
+app.save_file()
+UNSAVED.clear()
+_unsaved_answer[0] = None
+app._insert_example()
+_next_save_path[0] = ""
+app.save_file()
+with open(_path_s, encoding="utf-8") as f:
+    check("Gespeichertes Blatt: keine Rückfrage; Save nach Examples lässt die Datei unberührt",
+          not UNSAVED and "Example 1" in get_text() and f.read() == "q = 4")
+_next_open_path[0] = _path_s
+app.open_file()
+app.new_file()
+check("Geöffnete, unveränderte Datei: keine Rückfrage", not UNSAVED and get_text() == "")
+_unsaved_answer[0] = False
 
 # ---------------------------------------------------------------------------
 app.destroy()
