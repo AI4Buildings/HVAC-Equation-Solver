@@ -122,7 +122,7 @@ unit_constraints, thermodynamics, humid_air, radiation, ideal_gas, equilibrium, 
   ("Aktuell vx.y.z"),
   Commit "Version x.y.z", annotierter Tag `vx.y.z`, `gh release create vx.y.z --verify-tag`
   (Notizen englisch mit Installation und Lizenzvermerk); Quellarchiv vorher prüfen (`git archive`:
-  `data/nasa/thermo.inp` byte-gleich, `.bat` mit CRLF). Aktuell v4.4.0
+  `data/nasa/thermo.inp` byte-gleich, `.bat` mit CRLF). Aktuell v4.5.0
 
 ## Kernfunktionen
 
